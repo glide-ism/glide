@@ -33,7 +33,7 @@ _FACET_FIELDS = ('u', 'v', 'ud', 'vd')
 _CONSTANTS = {
     'geometry': ('thklim', 'sigmoid_c'),
     'rheology': ('n', 'eps_reg', 'H_reg'),
-    'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'N_scale_H', 'N_floor_H'),
+    'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'b', 'water_fraction', 'N_scale_H', 'N_floor_H'),
     'calving': ('timescale', 'H_c'),
 }
 
@@ -99,6 +99,8 @@ def load_solve_state(path, n_levels=None, use_fast_math=True):
                         x0=cp.float32(meta['x0']), y0=cp.float32(meta['y0']),
                         stress_scheme=meta['stress_scheme'])
     mg = model.mg
+    # dumps written before sliding.b existed had the exponent tied to m
+    meta['constants'].setdefault('sliding.b', meta['constants']['sliding.m'])
     for key, val in meta['constants'].items():
         group, name = key.split('.')
         getattr(getattr(mg.levels[0], group), name).set(val)

@@ -99,9 +99,9 @@ class IceDynamics:
 
 
 
-def _coulomb_factor(S, m, u0):
-    """(u0 / (sqrt(S) + u0))^m of stress.cu's drag_speed_factor (1 for Weertman, u0 = 0)."""
-    return 1.0 if u0 <= 0 else (u0 / (cp.sqrt(S) + u0)) ** m
+def _coulomb_factor(S, b, u0):
+    """(u0 / (sqrt(S) + u0))^b of stress.cu's drag_speed_factor (1 for Weertman, u0 = 0 or b = 0)."""
+    return 1.0 if u0 <= 0 or b == 0 else (u0 / (cp.sqrt(S) + u0)) ** b
 
 class ThermalModel:
     """
@@ -303,7 +303,7 @@ class ThermalModel:
         scale = cp.float32(self.rho_i * self.g / self.SEC_PER_YR)  # head->Pa, /yr->/s
         self.ops.enthalpy_forcing.Q_fh[:] = (
             scale * self._drag_coefficient() * (speed2 + u_reg) ** ((m - 1.0) / 2.0) * speed2
-            * _coulomb_factor(speed2 + u_reg, m, float(sliding.u0.value)))
+            * _coulomb_factor(speed2 + u_reg, float(sliding.b.value), float(sliding.u0.value)))
 
     def _compute_strain_heating(self):
         """Fill phi_strain [W/m^3] with the deformational (shear) heating.
@@ -336,7 +336,7 @@ class ThermalModel:
         H = cp.maximum(grid.state.H.data, 1.0)
         tau_b = (cp.float32(self.rho_i * self.g) * self._drag_coefficient()
                  * (ub**2 + u_reg) ** ((m - 1.0) / 2.0) * ub
-                 * _coulomb_factor(ub**2 + u_reg, m, float(sliding.u0.value)))                   # Pa
+                 * _coulomb_factor(ub**2 + u_reg, float(sliding.b.value), float(sliding.u0.value)))                   # Pa
         dU = cp.maximum(us - ub, 0.0) / cp.float32(self.SEC_PER_YR)     # m/s
         pref = tau_b * dU * (n + 1.0) / H                              # W/m^3 at the bed
         for k in range(self.ops.nz):

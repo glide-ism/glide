@@ -1,19 +1,20 @@
-// Basal drag speed dependence, S = |u_b|^2 + u_reg:
-//   u0 = 0  Weertman, K(S) = S^((m-1)/2), tau_b = beta xi^p |u|^m;
-//   u0 > 0  regularized Coulomb (m/yr), K(S) = S^((m-1)/2) (u0 / (sqrt(S) + u0))^m,
-//           tau_b = beta xi^p |u|^m (u0 / (|u| + u0))^m: Weertman for |u| << u0 and the
-//           Coulomb limit beta xi^p u0^m for |u| >> u0 (proportional to N through xi
-//           with the dimensional form, sliding.N_scale_H > 0).
+// Basal drag speed dependence, S = |u_b|^2 + u_reg, in the directional form
+// tau_b = beta xi^p K(S) u_b:
+//   K(S) = S^((m-1)/2) (1 + sqrt(S) / u0)^(-b), i.e. |tau_b| = beta xi^p |u|^m (1 + |u| / u0)^(-b)
+// with b = sliding.b (u0_exp here). Weertman for |u| << u0; beyond u0 the stress scales as
+// |u|^(m-b). b = 0 or u0 = 0 is pure Weertman; b = m is the regularized Coulomb of Joughin
+// et al. (2019), capped at beta xi^p u0^m (proportional to N through xi with the dimensional
+// form, sliding.N_scale_H > 0); b > m is rate-weakening above |u| = m u0 / (b - m).
 // Returns K and dK/dS; every drag evaluation (residual, Vanka, JVP, gradients)
 // goes through here.
-__device__ __forceinline__ void drag_speed_factor(const float S, const float m, const float u0, float* K, float* dK)
+__device__ __forceinline__ void drag_speed_factor(const float S, const float m, const float u0, const float b, float* K, float* dK)
 {
     float Kw = __powf(S, (m - 1.0f) / 2.0f);
-    if (u0 > 0.0f) {
+    if (u0 > 0.0f && b != 0.0f) {
         float sq = sqrtf(S);
-        float R = __powf(u0 / (sq + u0), m);
+        float R = __powf(u0 / (sq + u0), b);
         *K = Kw * R;
-        *dK = (*K) * ((m - 1.0f) / (2.0f * S) - m / (2.0f * sq * (sq + u0)));
+        *dK = (*K) * ((m - 1.0f) / (2.0f * S) - b / (2.0f * sq * (sq + u0)));
     } else {
         *K = Kw;
         *dK = (m - 1.0f) / 2.0f * __powf(S, (m - 1.0f) / 2.0f - 1.0f);
@@ -456,6 +457,7 @@ struct TauBxStencil {
     float water_drag;
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
+    float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
 };
 
 struct TauBxStencilDual {
@@ -470,15 +472,16 @@ struct TauBxStencilDual {
     float water_drag;
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
+    float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
 
     __device__ __forceinline__
     TauBxStencil get_primals() const {
-        return {u_c.v,u_l.v,u_r.v,v_tl.v,v_tr.v,v_bl.v,v_br.v,H_l.v,H_r.v,xi_l,xi_r,dxi_l,dxi_r,beta_l,beta_r,m,u_reg,water_drag,p,u0};
+        return {u_c.v,u_l.v,u_r.v,v_tl.v,v_tr.v,v_bl.v,v_br.v,H_l.v,H_r.v,xi_l,xi_r,dxi_l,dxi_r,beta_l,beta_r,m,u_reg,water_drag,p,u0,u0_exp};
     }
 
     __device__ __forceinline__
     TauBxStencil get_diffs() const {
-        return {u_c.d,u_l.d,u_r.d,v_tl.d,v_tr.d,v_bl.d,v_br.d,H_l.d,H_r.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
+        return {u_c.d,u_l.d,u_r.d,v_tl.d,v_tr.d,v_bl.d,v_br.d,H_l.d,H_r.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
     }
 
 };
@@ -523,9 +526,9 @@ TauBxJacobian get_tau_bx_jac(
     float unorm_sq_r = 0.5f * (s.u_c * s.u_c + s.u_r * s.u_r + s.v_tr * s.v_tr + s.v_br * s.v_br);
 
     float unorm_sq_pow_l, unorm_sq_deriv_l;
-    drag_speed_factor(unorm_sq_l + s.u_reg, s.m, s.u0, &unorm_sq_pow_l, &unorm_sq_deriv_l);
+    drag_speed_factor(unorm_sq_l + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_l, &unorm_sq_deriv_l);
     float unorm_sq_pow_r, unorm_sq_deriv_r;
-    drag_speed_factor(unorm_sq_r + s.u_reg, s.m, s.u0, &unorm_sq_pow_r, &unorm_sq_deriv_r);
+    drag_speed_factor(unorm_sq_r + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_r, &unorm_sq_deriv_r);
 
     
     float coeff = 0.5f * (beta_eff_l * unorm_sq_pow_l + beta_eff_r * unorm_sq_pow_r) + s.water_drag;
@@ -580,6 +583,7 @@ struct TauByStencil {
     float water_drag;
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
+    float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
 };
 
 struct TauByStencilDual {
@@ -594,15 +598,16 @@ struct TauByStencilDual {
     float water_drag;
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
+    float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
 
     __device__ __forceinline__
     TauByStencil get_primals() const {
-        return {v_c.v, v_t.v, v_b.v ,u_tl.v,u_tr.v,u_bl.v,u_br.v,H_t.v,H_b.v,xi_t,xi_b,dxi_t,dxi_b,beta_t,beta_b,m,u_reg,water_drag,p,u0};
+        return {v_c.v, v_t.v, v_b.v ,u_tl.v,u_tr.v,u_bl.v,u_br.v,H_t.v,H_b.v,xi_t,xi_b,dxi_t,dxi_b,beta_t,beta_b,m,u_reg,water_drag,p,u0,u0_exp};
     }
 
     __device__ __forceinline__
     TauByStencil get_diffs() const {
-        return {v_c.d, v_t.d, v_b.d, u_tl.d,u_tr.d,u_bl.d,u_br.d,H_t.d,H_b.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
+        return {v_c.d, v_t.d, v_b.d, u_tl.d,u_tr.d,u_bl.d,u_br.d,H_t.d,H_b.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
     }
 
 };
@@ -647,9 +652,9 @@ TauByJacobian get_tau_by_jac(
     float unorm_sq_b = 0.5f * (s.v_c * s.v_c + s.v_b * s.v_b + s.u_bl * s.u_bl + s.u_br * s.u_br); 
 
     float unorm_sq_pow_t, unorm_sq_deriv_t;
-    drag_speed_factor(unorm_sq_t + s.u_reg, s.m, s.u0, &unorm_sq_pow_t, &unorm_sq_deriv_t);
+    drag_speed_factor(unorm_sq_t + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_t, &unorm_sq_deriv_t);
     float unorm_sq_pow_b, unorm_sq_deriv_b;
-    drag_speed_factor(unorm_sq_b + s.u_reg, s.m, s.u0, &unorm_sq_pow_b, &unorm_sq_deriv_b);
+    drag_speed_factor(unorm_sq_b + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_b, &unorm_sq_deriv_b);
 
 
     float coeff = 0.5f * (beta_eff_t * unorm_sq_pow_t + beta_eff_b * unorm_sq_pow_b) + s.water_drag;

@@ -207,16 +207,23 @@ $$
 \boldsymbol\tau_b = \Big(\beta\,\xi^{p}\,K(|\mathbf u_b|) + \beta_w\Big)\,\mathbf u_b,
 \qquad
 K = \big(|\mathbf u_b|^2 + u_\text{reg}\big)^{\frac{m-1}{2}}
-    \left(\frac{u_0}{|\mathbf u_b| + u_0}\right)^{m}.
+    \left(1 + \frac{|\mathbf u_b|}{u_0}\right)^{-b}.
 $$
 
 - `sliding.beta`, `m`: Weertman coefficient and exponent
   ($\tau_b \propto |\mathbf u_b|^m$). `u_reg` regularizes $|\mathbf u_b|$ near
   zero.
-- `sliding.u0`: regularized-Coulomb transition speed. At 0 (the default) the
-  last factor is 1 and the law is pure Weertman. For $u_0 > 0$ the drag is
-  Weertman for $|\mathbf u_b| \ll u_0$ and caps at $\beta\,\xi^p u_0^m$ for
-  $|\mathbf u_b| \gg u_0$.
+- `sliding.u0`, `b`: regularized-Coulomb transition speed and exponent. With
+  $b = 0$ (the default) or $u_0 = 0$ the last factor is 1 and the law is pure
+  Weertman. Otherwise the drag is Weertman for $|\mathbf u_b| \ll u_0$ and
+  scales as $|\mathbf u_b|^{m-b}$ for $|\mathbf u_b| \gg u_0$: $b = m$ is the
+  Joughin et al. (2019) form, capped at $\beta\,\xi^p u_0^m$, and $b > m$ is
+  rate-weakening above $|\mathbf u_b| = m u_0 / (b - m)$.
+- `sliding.water_fraction` ($f$): subglacial water pressure as a fraction of
+  overburden, $p_w = \max(p_\text{ocean}, f p_i)$, so
+  $\xi_f \to \min(\xi_f, 1 - f)$ and the ocean sets $N$ only within $1 - f$ of
+  flotation. A uniform $f$ on land only rescales $\beta$. The default 0 leaves
+  the ocean as the only source of water pressure.
 - `sliding.p`: effective-pressure exponent (Leguy et al., 2014). $p = 1$
   assumes full hydraulic connection to the ocean. $p \to 0$ confines the
   drag reduction to the grounding line, and $\xi^0$ is taken as 0 where

@@ -147,8 +147,28 @@ class Sliding:
             name='u0',
             units='m a^{-1}',
             attrs={'long_name': ("regularized-Coulomb transition speed: the drag is \
-                                  beta xi^p |u|^m (u0 / (|u| + u0))^m, Weertman below u0 \
-                                  and capped at beta xi^p u0^m above it; 0 = Weertman")})
+                                  beta xi^p |u|^m (1 + |u| / u0)^(-b), Weertman below u0 \
+                                  and scaling as |u|^(m - b) above it; 0 = Weertman")})
+        )
+
+    b: Constant = field(
+        default_factory=lambda: Constant(
+            value=cp.float32(0.0),
+            name='b',
+            units='',
+            attrs={'long_name': ("regularized-Coulomb exponent in (1 + |u| / u0)^(-b): \
+                                  0 = Weertman, m = capped at beta xi^p u0^m (Joughin \
+                                  et al. 2019), > m = rate-weakening above m u0 / (b - m)")})
+        )
+
+    water_fraction: Constant = field(
+        default_factory=lambda: Constant(
+            value=cp.float32(0.0),
+            name='water_fraction',
+            units='',
+            attrs={'long_name': ("subglacial water pressure as a fraction f of overburden: \
+                                  p_w = max(p_ocean, f p_i), so xi_f = min(xi_f, 1 - f). \
+                                  0 = the ocean is the only source of water pressure")})
         )
 
     N_scale_H: Constant = field(
@@ -173,7 +193,7 @@ class Sliding:
         )
 
     def __repr__(self):
-        return f'{self.beta.compact_string}\n{self.m}\n{self.u_reg}\n{self.water_drag}\n{self.p}\n{self.u0}\n{self.N_scale_H}\n{self.N_floor_H}'
+        return f'{self.beta.compact_string}\n{self.m}\n{self.u_reg}\n{self.water_drag}\n{self.p}\n{self.u0}\n{self.b}\n{self.water_fraction}\n{self.N_scale_H}\n{self.N_floor_H}'
 
 @dataclass
 class Calving:

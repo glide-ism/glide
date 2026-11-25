@@ -117,6 +117,8 @@ class Multigrid:
         coarse_grid.sliding.water_drag.set(fine_grid.sliding.water_drag.value)
         coarse_grid.sliding.p.set(fine_grid.sliding.p.value)
         coarse_grid.sliding.u0.set(fine_grid.sliding.u0.value)
+        coarse_grid.sliding.b.set(fine_grid.sliding.b.value)
+        coarse_grid.sliding.water_fraction.set(fine_grid.sliding.water_fraction.value)
         coarse_grid.sliding.N_scale_H.set(fine_grid.sliding.N_scale_H.value)
         coarse_grid.sliding.N_floor_H.set(fine_grid.sliding.N_floor_H.value)
 
@@ -547,6 +549,20 @@ class MGSlidingManager:
             getter=lambda g: g.sliding.u0,
             restrict=lambda f,c: c.set(f.value),
             name="u0",
+        )
+
+        self.b = HierarchyFieldManager(
+            mg.levels,
+            getter=lambda g: g.sliding.b,
+            restrict=lambda f,c: c.set(f.value),
+            name="b",
+        )
+
+        self.water_fraction = HierarchyFieldManager(
+            mg.levels,
+            getter=lambda g: g.sliding.water_fraction,
+            restrict=lambda f,c: c.set(f.value),
+            name="water_fraction",
         )
 
         self.N_scale_H = HierarchyFieldManager(

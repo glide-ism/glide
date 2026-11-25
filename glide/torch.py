@@ -1,7 +1,55 @@
 import torch
 import cupy as cp
 
+# The flotation / calving flag fields of State. Pointwise functions of
+# (H, depth, q, h0) and scalar options, so backward regenerates them rather
+# than have every step on the graph carry six level-sized copies.
+_FLAGS = ('phi', 'psi', 'dpsi_dH', 'dpsi_dbed', 'xi', 'dxi_dH')
+
+
+def _shared_copy(model, key, array):
+    """A torch copy of a model field that changes rarely between steps (the
+    calving margins q/h0, the rate factor B). Consecutive steps that see the
+    same values share one tensor instead of each saving their own; a step
+    that sees new values gets a fresh copy, and earlier steps keep theirs."""
+    cache = model.__dict__.setdefault('_glide_step_shared', {})
+    held = cache.get(key)
+    if (held is not None and held.shape == array.shape
+            and bool((cp.asarray(held) == array).all())):
+        return held
+    cache[key] = torch.tensor(array)
+    return cache[key]
+
+
 class GlideStep(torch.autograd.Function):
+    """One implicit time step of IceDynamics as a torch autograd node.
+
+    What a step keeps for its backward pass, per level-sized field:
+
+    * the converged state u, v, (ud, vd,) H -- the linearization point;
+    * the active-set mask, as uint8 (it is exactly 0/1; it is set inside the
+      smoother's local Newton solve and cannot be regenerated from the final
+      state alone);
+    * q, h0 and B through _shared_copy (they may change between steps --
+      ocean forcing, a thermal model -- so backward must see the ones this
+      step was integrated with, but most steps share them);
+    * references to the inputs H_prev, bed, beta (no extra memory).
+
+    NOT kept:
+
+    * phi, xi, psi and their derivative fields: backward recomputes them
+      from the saved H with the forward kernels. They are evaluated at the
+      FINAL H, whereas the solver leaves them one smoother sweep behind it
+      (its convergence check freezes them), so the two differ on the few
+      cells still crossing a switch when the solve stopped -- not
+      bit-identical to saving them. Recomputation requires
+      vanka_config.relax_phi == 0: with relaxation the flags are blends of
+      the solver's history, and the step falls back to saving them. It also
+      requires geometry.depth and the scalar flotation/calving options to be
+      unchanged between forward and backward (the step does not own them).
+    * smb: the adjoint never reads its value (it enters the residual as a
+      source term only), so backward leaves model.forcing.smb.data alone.
+    """
 
     @staticmethod
     def forward(ctx,t,dt,model,level,H_prev,bed,beta,smb):
@@ -19,27 +67,23 @@ class GlideStep(torch.autograd.Function):
         model.mg.sliding.beta.set(cp.asarray(beta.data),start_level=level)
         model.mg.forcing.smb.set(cp.asarray(smb.data),start_level=level)
 
+        grid = model.mg[level]
+
         # The calving margins q/h0 are model state that may change between
         # steps (ocean forcing): checkpoint them so backward re-solves this
         # step with the margins it was integrated with, not the run's last.
-        q_torch = torch.tensor(model.mg[level].calving.q.data)
-        h0_torch = torch.tensor(model.mg[level].calving.h0.data)
+        q_torch = _shared_copy(model, ('q', level), grid.calving.q.data)
+        h0_torch = _shared_copy(model, ('h0', level), grid.calving.h0.data)
         # Likewise the rate factor B, which a thermal model (ThermalModel)
         # updates between steps: backward must see the B this step used.
-        B_torch = torch.tensor(model.mg[level].rheology.B.data)
+        B_torch = _shared_copy(model, ('B', level), grid.rheology.B.data)
 
         model.forward(t,dt,update_geometry=False)
 
-        u_torch = torch.tensor(model.mg[level].state.u.data)
-        v_torch = torch.tensor(model.mg[level].state.v.data)
-        H_torch = torch.tensor(model.mg[level].state.H.data)
-        mask_torch = torch.tensor(model.mg[level].state.mask.data)
-        phi_torch = torch.tensor(model.mg[level].state.phi.data)
-        psi_torch = torch.tensor(model.mg[level].state.psi.data)
-        dpsi_torch = torch.tensor(model.mg[level].state.dpsi_dH.data)
-        dpsib_torch = torch.tensor(model.mg[level].state.dpsi_dbed.data)
-        xi_torch = torch.tensor(model.mg[level].state.xi.data)
-        dxi_torch = torch.tensor(model.mg[level].state.dxi_dH.data)
+        u_torch = torch.tensor(grid.state.u.data)
+        v_torch = torch.tensor(grid.state.v.data)
+        H_torch = torch.tensor(grid.state.H.data)
+        mask_torch = torch.tensor(grid.state.mask.data)
 
         if ctx.ssa:
             # SSA mode: ud/vd are identically zero - return fresh zero
@@ -47,11 +91,22 @@ class GlideStep(torch.autograd.Function):
             # copy or checkpoint the all-zero model state
             ud_torch = torch.zeros_like(u_torch)
             vd_torch = torch.zeros_like(v_torch)
-            ctx.save_for_backward(u_torch,v_torch,H_torch,mask_torch,phi_torch,psi_torch,xi_torch,H_prev,bed,beta,smb,q_torch,h0_torch,dpsi_torch,dpsib_torch,dxi_torch,B_torch)
+            saved = (u_torch,v_torch,H_torch)
         else:
-            ud_torch = torch.tensor(model.mg[level].state.ud.data)
-            vd_torch = torch.tensor(model.mg[level].state.vd.data)
-            ctx.save_for_backward(u_torch,v_torch,ud_torch,vd_torch,H_torch,mask_torch,phi_torch,psi_torch,xi_torch,H_prev,bed,beta,smb,q_torch,h0_torch,dpsi_torch,dpsib_torch,dxi_torch,B_torch)
+            ud_torch = torch.tensor(grid.state.ud.data)
+            vd_torch = torch.tensor(grid.state.vd.data)
+            saved = (u_torch,v_torch,ud_torch,vd_torch,H_torch)
+
+        saved += (mask_torch.to(torch.uint8),H_prev,bed,beta,q_torch,h0_torch,B_torch)
+
+        # Flags: recomputed in backward unless the smoother relaxes them
+        # (then they carry solver history and must be saved as they are).
+        relax_phi = float(model.mg.levels[level].forward_operators.vanka_config.relax_phi)
+        ctx.recompute_flags = (relax_phi == 0.0)
+        if not ctx.recompute_flags:
+            saved += tuple(torch.tensor(getattr(grid.state, name).data) for name in _FLAGS)
+
+        ctx.save_for_backward(*saved)
         ctx.mark_non_differentiable(mask_torch)
 
         return u_torch, v_torch, ud_torch, vd_torch, H_torch, mask_torch
@@ -63,10 +118,15 @@ class GlideStep(torch.autograd.Function):
         model = ctx.model
         level = ctx.level
 
+        saved = list(ctx.saved_tensors)
         if ctx.ssa:
-            u_torch,v_torch,H_torch,mask_torch,phi_torch,psi_torch,xi_torch,H_prev,bed,beta,smb,q_torch,h0_torch,dpsi_torch,dpsib_torch,dxi_torch,B_torch = ctx.saved_tensors
+            u_torch,v_torch,H_torch = saved[:3]
+            del saved[:3]
         else:
-            u_torch,v_torch,ud_torch,vd_torch,H_torch,mask_torch,phi_torch,psi_torch,xi_torch,H_prev,bed,beta,smb,q_torch,h0_torch,dpsi_torch,dpsib_torch,dxi_torch,B_torch = ctx.saved_tensors
+            u_torch,v_torch,ud_torch,vd_torch,H_torch = saved[:5]
+            del saved[:5]
+        mask_u8,H_prev,bed,beta,q_torch,h0_torch,B_torch = saved[:7]
+        flags = saved[7:]
 
         model.mg.calving.q.set(cp.asarray(q_torch.data),start_level=level)
         model.mg.calving.h0.set(cp.asarray(h0_torch.data),start_level=level)
@@ -74,7 +134,6 @@ class GlideStep(torch.autograd.Function):
         model.mg.state.H_prev.set(cp.asarray(H_prev.data),start_level=level)
         model.mg.geometry.bed.set(cp.asarray(bed.data),start_level=level)
         model.mg.sliding.beta.set(cp.asarray(beta.data),start_level=level)
-        model.mg.forcing.smb.set(cp.asarray(smb.data),start_level=level)
 
         model.mg.state.u.set(cp.asarray(u_torch.data),start_level=level)
         model.mg.state.v.set(cp.asarray(v_torch.data),start_level=level)
@@ -83,13 +142,20 @@ class GlideStep(torch.autograd.Function):
             model.mg.state.ud.set(cp.asarray(ud_torch.data),start_level=level)
             model.mg.state.vd.set(cp.asarray(vd_torch.data),start_level=level)
         model.mg.state.H.set(cp.asarray(H_torch.data),start_level=level)
-        model.mg.state.phi.set(cp.asarray(phi_torch.data),start_level=level)
-        model.mg.state.psi.set(cp.asarray(psi_torch.data),start_level=level)
-        model.mg.state.dpsi_dH.set(cp.asarray(dpsi_torch.data),start_level=level)
-        model.mg.state.dpsi_dbed.set(cp.asarray(dpsib_torch.data),start_level=level)
-        model.mg.state.xi.set(cp.asarray(xi_torch.data),start_level=level)
-        model.mg.state.dxi_dH.set(cp.asarray(dxi_torch.data),start_level=level)
-        model.mg.state.mask.set(cp.asarray(mask_torch.data),start_level=level)
+        model.mg.state.mask.set(cp.asarray(mask_u8.data).astype(cp.float32),start_level=level)
+
+        if ctx.recompute_flags:
+            # after H, q and h0 are in place: unrelaxed flags at this level,
+            # then restricted to the coarser ones exactly as a set() would
+            ops = model.mg.levels[level].forward_operators
+            ops.compute_phi()
+            ops.compute_xi()
+            ops.compute_psi()
+            for name in _FLAGS:
+                getattr(model.mg.state, name).restrict_down(level)
+        else:
+            for name, value in zip(_FLAGS, flags):
+                getattr(model.mg.state, name).set(cp.asarray(value.data),start_level=level)
 
         # autograd passes None for outputs the objective never touched;
         # model.backward treats None as a zero adjoint forcing

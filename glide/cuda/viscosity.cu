@@ -34,6 +34,7 @@ void compute_flotation_fraction(
     float* __restrict__ dxi_dH,
     const float* __restrict__ H,
     const float* __restrict__ depth,
+    float water_fraction,
     float N_floor_H,
     float N_scale_H,
     float sigmoid_c,
@@ -60,6 +61,13 @@ void compute_flotation_fraction(
     float xi_f = get_flotation_fraction(H_c, depth_c);
     float dxi_f = (xi_f > 0.0f && xi_f < 1.0f)
         ? (1.0f - xi_f) / fmaxf(H_c, FLOTATION_H_MIN) : 0.0f;
+    // Water pressure p_w = max(p_ocean, f p_i) (sliding.water_fraction), so
+    // N / p_i = min(xi_f, 1 - f): the ocean sets N only within 1 - f of
+    // flotation. f = 0 never clamps. A uniform f on land only rescales beta.
+    if (xi_f > 1.0f - water_fraction) {
+        xi_f = 1.0f - water_fraction;
+        dxi_f = 0.0f;
+    }
     // The drag's effective-pressure factor (sliding.N_scale_H, sliding.N_floor_H):
     //   N_scale_H = 0  normalized, xi = N / (rho_i g H)   (thickness-insensitive on land)
     //   N_scale_H > 0  dimensional with a floor, xi = N* / (rho_i g N_scale_H),
