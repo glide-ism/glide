@@ -93,6 +93,51 @@ void compute_flotation_fraction(
     dxi_dH[i * nx + j] = dxi_new;
 }
 
+// Bed metric of the sliding law (see BED METRIC in common.cu): the area
+// factor J and h = grad(bed) grad(bed)^T at the cell centre, from the centred
+// difference of the bed. The only place sliding.metric is read: off writes
+// the flat-bed values, which reproduce the horizontal-only drag exactly.
+extern "C" __global__
+void compute_bed_metric(
+    float* __restrict__ met_J,
+    float* __restrict__ met_xx,
+    float* __restrict__ met_xy,
+    float* __restrict__ met_yy,
+    const float* __restrict__ bed,
+    float metric_on,
+    float dx,
+    int ny, int nx,
+    int stride, int halo
+    )
+{
+    int j = blockIdx.x * stride + (threadIdx.x - halo);
+    int i = blockIdx.y * stride + (threadIdx.y - halo);
+
+    if (i < 0 || i >= ny || j<0 || j >= nx) return;
+
+    bool is_active = (threadIdx.x >= halo && threadIdx.x < blockDim.x - halo) &&
+                     (threadIdx.y >= halo && threadIdx.y < blockDim.y - halo);
+    if (!is_active) return;
+
+    float bx = 0.0f, by = 0.0f;
+    if (metric_on > 0.5f) {
+        // get_cell clamps, so the difference is one-sided on the domain edge:
+        // divide by the distance actually spanned
+        // (a one-cell-wide grid spans nothing and has no slope)
+        int span_x = min(j + 1, nx - 1) - max(j - 1, 0);
+        int span_y = min(i + 1, ny - 1) - max(i - 1, 0);
+        if (span_x > 0) bx = (get_cell(bed,i,j+1,ny,nx) - get_cell(bed,i,j-1,ny,nx)) / (dx * (float)span_x);
+        // y increases with decreasing row index
+        if (span_y > 0) by = (get_cell(bed,i-1,j,ny,nx) - get_cell(bed,i+1,j,ny,nx)) / (dx * (float)span_y);
+    }
+
+    int idx = i * nx + j;
+    met_J[idx]  = sqrtf(1.0f + bx*bx + by*by);
+    met_xx[idx] = bx*bx;
+    met_xy[idx] = bx*by;
+    met_yy[idx] = by*by;
+}
+
 extern "C" __global__
 void compute_calving_flag(
     float* __restrict__ psi,

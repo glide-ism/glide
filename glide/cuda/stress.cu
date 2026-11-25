@@ -458,6 +458,7 @@ struct TauBxStencil {
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
     float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
+    BedMetric g_l, g_r;   // bed metric of the two cells (see BED METRIC, common.cu)
 };
 
 struct TauBxStencilDual {
@@ -473,15 +474,16 @@ struct TauBxStencilDual {
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
     float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
+    BedMetric g_l, g_r;   // bed metric of the two cells (see BED METRIC, common.cu)
 
     __device__ __forceinline__
     TauBxStencil get_primals() const {
-        return {u_c.v,u_l.v,u_r.v,v_tl.v,v_tr.v,v_bl.v,v_br.v,H_l.v,H_r.v,xi_l,xi_r,dxi_l,dxi_r,beta_l,beta_r,m,u_reg,water_drag,p,u0,u0_exp};
+        return {u_c.v,u_l.v,u_r.v,v_tl.v,v_tr.v,v_bl.v,v_br.v,H_l.v,H_r.v,xi_l,xi_r,dxi_l,dxi_r,beta_l,beta_r,m,u_reg,water_drag,p,u0,u0_exp,g_l,g_r};
     }
 
     __device__ __forceinline__
     TauBxStencil get_diffs() const {
-        return {u_c.d,u_l.d,u_r.d,v_tl.d,v_tr.d,v_bl.d,v_br.d,H_l.d,H_r.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
+        return {u_c.d,u_l.d,u_r.d,v_tl.d,v_tr.d,v_bl.d,v_br.d,H_l.d,H_r.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,{0.0f,0.0f,0.0f,0.0f},{0.0f,0.0f,0.0f,0.0f}};
     }
 
 };
@@ -519,30 +521,60 @@ TauBxJacobian get_tau_bx_jac(
     float xi_l = (s.xi_l > 0.0f) ? powf(s.xi_l,s.p) : 0.0f;
     float xi_r = (s.xi_r > 0.0f) ? powf(s.xi_r,s.p) : 0.0f;
 
-    float beta_eff_l = s.beta_l * xi_l;
-    float beta_eff_r = s.beta_r * xi_r;
+    // The drag is the gradient of ONE discrete dissipation potential,
+    //   Phi = sum_cells J beta xi^p Psi(S),   Psi' = K / 2,
+    // integrated over the bed (area factor J per unit horizontal area) with
+    // the full sliding speed (BED METRIC, common.cu)
+    //   S = |u_b|^2 + w_b^2,   w_b = u_b . grad(bed)
+    //     = (u_w^2 + u_e^2 + v_n^2 + v_s^2)/2 + ubar tx + vbar ty,
+    //   tx = hxx ubar + hxy vbar = w_b bed_x,   ty = hxy ubar + hyy vbar = w_b bed_y,
+    // (ubar, vbar the cell-centre means of the facet values). dS/du_facet =
+    // u_facet + tx and dS/dv_facet = v_facet + ty, so the traction is
+    // J beta xi^p K (I + h) u_b and the velocity block stays symmetric. The y
+    // rows (get_tau_by_jac) must use the same S, J, h per cell. A flat bed
+    // (J = 1, h = 0) adds exact zeros: the horizontal-only drag.
+    float beta_eff_l = s.g_l.J * s.beta_l * xi_l;
+    float beta_eff_r = s.g_r.J * s.beta_r * xi_r;
 
-    float unorm_sq_l = 0.5f * (s.u_l * s.u_l + s.u_c * s.u_c + s.v_tl * s.v_tl + s.v_bl * s.v_bl);
-    float unorm_sq_r = 0.5f * (s.u_c * s.u_c + s.u_r * s.u_r + s.v_tr * s.v_tr + s.v_br * s.v_br);
+    float ubar_l = 0.5f * (s.u_l + s.u_c);
+    float vbar_l = 0.5f * (s.v_tl + s.v_bl);
+    float tx_l = s.g_l.xx * ubar_l + s.g_l.xy * vbar_l;
+    float ty_l = s.g_l.xy * ubar_l + s.g_l.yy * vbar_l;
+    float ubar_r = 0.5f * (s.u_c + s.u_r);
+    float vbar_r = 0.5f * (s.v_tr + s.v_br);
+    float tx_r = s.g_r.xx * ubar_r + s.g_r.xy * vbar_r;
+    float ty_r = s.g_r.xy * ubar_r + s.g_r.yy * vbar_r;
+
+    float unorm_sq_l = 0.5f * (s.u_l * s.u_l + s.u_c * s.u_c + s.v_tl * s.v_tl + s.v_bl * s.v_bl) + (tx_l * ubar_l + ty_l * vbar_l);
+    float unorm_sq_r = 0.5f * (s.u_c * s.u_c + s.u_r * s.u_r + s.v_tr * s.v_tr + s.v_br * s.v_br) + (tx_r * ubar_r + ty_r * vbar_r);
 
     float unorm_sq_pow_l, unorm_sq_deriv_l;
     drag_speed_factor(unorm_sq_l + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_l, &unorm_sq_deriv_l);
     float unorm_sq_pow_r, unorm_sq_deriv_r;
     drag_speed_factor(unorm_sq_r + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_r, &unorm_sq_deriv_r);
 
-    
-    float coeff = 0.5f * (beta_eff_l * unorm_sq_pow_l + beta_eff_r * unorm_sq_pow_r) + s.water_drag;
+    // k = beta_eff K, a = beta_eff dK/dS, g = dS/du_c of each cell
+    float k_l = beta_eff_l * unorm_sq_pow_l;
+    float k_r = beta_eff_r * unorm_sq_pow_r;
+    float a_l = beta_eff_l * unorm_sq_deriv_l;
+    float a_r = beta_eff_r * unorm_sq_deriv_r;
+    float g_l = s.u_c + tx_l;
+    float g_r = s.u_c + tx_r;
 
-    jac.res = - coeff * s.u_c;
-    jac.d_u_c = -0.5f * (beta_eff_l * unorm_sq_deriv_l + beta_eff_r * unorm_sq_deriv_r) * s.u_c * s.u_c - coeff;
-    jac.d_u_l = -0.5f * beta_eff_l * unorm_sq_deriv_l * s.u_c * s.u_l;
-    jac.d_u_r = -0.5f * beta_eff_r * unorm_sq_deriv_r * s.u_c * s.u_r;
-    jac.d_v_tl = -0.5f * beta_eff_l * unorm_sq_deriv_l * s.u_c * s.v_tl;
-    jac.d_v_bl = -0.5f * beta_eff_l * unorm_sq_deriv_l * s.u_c * s.v_bl;
-    jac.d_v_tr = -0.5f * beta_eff_r * unorm_sq_deriv_r * s.u_c * s.v_tr;
-    jac.d_v_br = -0.5f * beta_eff_r * unorm_sq_deriv_r * s.u_c * s.v_br;
-    jac.d_beta_l = -0.5f * xi_l * unorm_sq_pow_l * s.u_c;
-    jac.d_beta_r = -0.5f * xi_r * unorm_sq_pow_r * s.u_c;
+    // water_drag is a numerical regularization on the facet velocity, not a
+    // bed traction: no metric
+    float coeff = 0.5f * (k_l + k_r) + s.water_drag;
+
+    jac.res = - coeff * s.u_c - 0.5f * (k_l * tx_l + k_r * tx_r);
+    jac.d_u_c = -0.5f * (a_l * g_l * g_l + a_r * g_r * g_r) - coeff - 0.25f * (k_l * s.g_l.xx + k_r * s.g_r.xx);
+    jac.d_u_l = -0.5f * a_l * g_l * (s.u_l + tx_l) - 0.25f * k_l * s.g_l.xx;
+    jac.d_u_r = -0.5f * a_r * g_r * (s.u_r + tx_r) - 0.25f * k_r * s.g_r.xx;
+    jac.d_v_tl = -0.5f * a_l * g_l * (s.v_tl + ty_l) - 0.25f * k_l * s.g_l.xy;
+    jac.d_v_bl = -0.5f * a_l * g_l * (s.v_bl + ty_l) - 0.25f * k_l * s.g_l.xy;
+    jac.d_v_tr = -0.5f * a_r * g_r * (s.v_tr + ty_r) - 0.25f * k_r * s.g_r.xy;
+    jac.d_v_br = -0.5f * a_r * g_r * (s.v_br + ty_r) - 0.25f * k_r * s.g_r.xy;
+    jac.d_beta_l = -0.5f * s.g_l.J * xi_l * unorm_sq_pow_l * g_l;
+    jac.d_beta_r = -0.5f * s.g_r.J * xi_r * unorm_sq_pow_r * g_r;
 
     // Effective pressure: on grounded marine ice xi = 1 - depth/(r H) with
     // depth = -bed, so d xi/dH = (1 - xi)/H and d xi/d bed = 1/(r H); both
@@ -554,14 +586,16 @@ TauBxJacobian get_tau_bx_jac(
     // d xi/dH comes from the dxi_dH field (= (1 - xi)/H where the cell computed
     // its own xi; the restricted average on coarse adjoint levels, where that
     // formula is invalid for a cell mixing floating and grounded children)
-    float dbeff_dH_l   = s.beta_l * dxip_l * s.dxi_l;
-    float dbeff_dH_r   = s.beta_r * dxip_r * s.dxi_r;
-    float dbeff_dbed_l = s.beta_l * dxip_l / (RHO_I_OVER_RHO_W * Hl);
-    float dbeff_dbed_r = s.beta_r * dxip_r / (RHO_I_OVER_RHO_W * Hr);
-    //jac.d_H_l   = -0.5f * dbeff_dH_l   * unorm_sq_pow_l * s.u_c;
-    //jac.d_H_r   = -0.5f * dbeff_dH_r   * unorm_sq_pow_r * s.u_c;
-    //jac.d_bed_l = -0.5f * dbeff_dbed_l * unorm_sq_pow_l * s.u_c;
-    //jac.d_bed_r = -0.5f * dbeff_dbed_r * unorm_sq_pow_r * s.u_c;
+    float dbeff_dH_l   = s.g_l.J * s.beta_l * dxip_l * s.dxi_l;
+    float dbeff_dH_r   = s.g_r.J * s.beta_r * dxip_r * s.dxi_r;
+    float dbeff_dbed_l = s.g_l.J * s.beta_l * dxip_l / (RHO_I_OVER_RHO_W * Hl);
+    float dbeff_dbed_r = s.g_r.J * s.beta_r * dxip_r / (RHO_I_OVER_RHO_W * Hr);
+    //jac.d_H_l   = -0.5f * dbeff_dH_l   * unorm_sq_pow_l * g_l;
+    //jac.d_H_r   = -0.5f * dbeff_dH_r   * unorm_sq_pow_r * g_r;
+    //jac.d_bed_l = -0.5f * dbeff_dbed_l * unorm_sq_pow_l * g_l;
+    //jac.d_bed_r = -0.5f * dbeff_dbed_r * unorm_sq_pow_r * g_r;
+    // (d_bed is through xi only: the bed metric is a frozen parameter of the
+    // adjoint, so the bed gradient has no slope pathway)
     return jac;
 }
 
@@ -584,6 +618,7 @@ struct TauByStencil {
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
     float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
+    BedMetric g_t, g_b;   // bed metric of the two cells (see BED METRIC, common.cu)
 };
 
 struct TauByStencilDual {
@@ -599,15 +634,16 @@ struct TauByStencilDual {
     float p;
     float u0;          // regularized-Coulomb transition speed (m/yr); 0 = Weertman
     float u0_exp;      // exponent b of (1 + |u| / u0)^(-b); 0 = Weertman
+    BedMetric g_t, g_b;   // bed metric of the two cells (see BED METRIC, common.cu)
 
     __device__ __forceinline__
     TauByStencil get_primals() const {
-        return {v_c.v, v_t.v, v_b.v ,u_tl.v,u_tr.v,u_bl.v,u_br.v,H_t.v,H_b.v,xi_t,xi_b,dxi_t,dxi_b,beta_t,beta_b,m,u_reg,water_drag,p,u0,u0_exp};
+        return {v_c.v, v_t.v, v_b.v ,u_tl.v,u_tr.v,u_bl.v,u_br.v,H_t.v,H_b.v,xi_t,xi_b,dxi_t,dxi_b,beta_t,beta_b,m,u_reg,water_drag,p,u0,u0_exp,g_t,g_b};
     }
 
     __device__ __forceinline__
     TauByStencil get_diffs() const {
-        return {v_c.d, v_t.d, v_b.d, u_tl.d,u_tr.d,u_bl.d,u_br.d,H_t.d,H_b.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
+        return {v_c.d, v_t.d, v_b.d, u_tl.d,u_tr.d,u_bl.d,u_br.d,H_t.d,H_b.d,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,{0.0f,0.0f,0.0f,0.0f},{0.0f,0.0f,0.0f,0.0f}};
     }
 
 };
@@ -645,44 +681,61 @@ TauByJacobian get_tau_by_jac(
     float xi_t = (s.xi_t > 0.0f) ? powf(s.xi_t,s.p) : 0.0f;
     float xi_b = (s.xi_b > 0.0f) ? powf(s.xi_b,s.p) : 0.0f;
 
-    float beta_eff_t = s.beta_t * xi_t;
-    float beta_eff_b = s.beta_b * xi_b;
-    
-    float unorm_sq_t = 0.5f * (s.v_t * s.v_t + s.v_c * s.v_c + s.u_tl * s.u_tl + s.u_tr * s.u_tr); 
-    float unorm_sq_b = 0.5f * (s.v_c * s.v_c + s.v_b * s.v_b + s.u_bl * s.u_bl + s.u_br * s.u_br); 
+    // Same per-cell potential, S, J and h as get_tau_bx_jac (see there).
+    float beta_eff_t = s.g_t.J * s.beta_t * xi_t;
+    float beta_eff_b = s.g_b.J * s.beta_b * xi_b;
+
+    float ubar_t = 0.5f * (s.u_tl + s.u_tr);
+    float vbar_t = 0.5f * (s.v_t + s.v_c);
+    float tx_t = s.g_t.xx * ubar_t + s.g_t.xy * vbar_t;
+    float ty_t = s.g_t.xy * ubar_t + s.g_t.yy * vbar_t;
+    float ubar_b = 0.5f * (s.u_bl + s.u_br);
+    float vbar_b = 0.5f * (s.v_c + s.v_b);
+    float tx_b = s.g_b.xx * ubar_b + s.g_b.xy * vbar_b;
+    float ty_b = s.g_b.xy * ubar_b + s.g_b.yy * vbar_b;
+
+    float unorm_sq_t = 0.5f * (s.v_t * s.v_t + s.v_c * s.v_c + s.u_tl * s.u_tl + s.u_tr * s.u_tr) + (tx_t * ubar_t + ty_t * vbar_t);
+    float unorm_sq_b = 0.5f * (s.v_c * s.v_c + s.v_b * s.v_b + s.u_bl * s.u_bl + s.u_br * s.u_br) + (tx_b * ubar_b + ty_b * vbar_b);
 
     float unorm_sq_pow_t, unorm_sq_deriv_t;
     drag_speed_factor(unorm_sq_t + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_t, &unorm_sq_deriv_t);
     float unorm_sq_pow_b, unorm_sq_deriv_b;
     drag_speed_factor(unorm_sq_b + s.u_reg, s.m, s.u0, s.u0_exp, &unorm_sq_pow_b, &unorm_sq_deriv_b);
 
+    // k = beta_eff K, a = beta_eff dK/dS, g = dS/dv_c of each cell
+    float k_t = beta_eff_t * unorm_sq_pow_t;
+    float k_b = beta_eff_b * unorm_sq_pow_b;
+    float a_t = beta_eff_t * unorm_sq_deriv_t;
+    float a_b = beta_eff_b * unorm_sq_deriv_b;
+    float g_t = s.v_c + ty_t;
+    float g_b = s.v_c + ty_b;
 
-    float coeff = 0.5f * (beta_eff_t * unorm_sq_pow_t + beta_eff_b * unorm_sq_pow_b) + s.water_drag;
+    float coeff = 0.5f * (k_t + k_b) + s.water_drag;
 
-    jac.res = - coeff * s.v_c;
-    jac.d_v_c = -0.5f * (beta_eff_t * unorm_sq_deriv_t + beta_eff_b * unorm_sq_deriv_b) * s.v_c * s.v_c - coeff;
-    jac.d_v_t = -0.5f * beta_eff_t * unorm_sq_deriv_t * s.v_c * s.v_t;
-    jac.d_v_b = -0.5f * beta_eff_b * unorm_sq_deriv_b * s.v_c * s.v_b;
-    jac.d_u_tl = -0.5f * beta_eff_t * unorm_sq_deriv_t * s.v_c * s.u_tl;
-    jac.d_u_tr = -0.5f * beta_eff_t * unorm_sq_deriv_t * s.v_c * s.u_tr;
-    jac.d_u_bl = -0.5f * beta_eff_b * unorm_sq_deriv_b * s.v_c * s.u_bl;
-    jac.d_u_br = -0.5f * beta_eff_b * unorm_sq_deriv_b * s.v_c * s.u_br;
-    jac.d_beta_t = -0.5f * xi_t * unorm_sq_pow_t * s.v_c;
-    jac.d_beta_b = -0.5f * xi_b * unorm_sq_pow_b * s.v_c;
+    jac.res = - coeff * s.v_c - 0.5f * (k_t * ty_t + k_b * ty_b);
+    jac.d_v_c = -0.5f * (a_t * g_t * g_t + a_b * g_b * g_b) - coeff - 0.25f * (k_t * s.g_t.yy + k_b * s.g_b.yy);
+    jac.d_v_t = -0.5f * a_t * g_t * (s.v_t + ty_t) - 0.25f * k_t * s.g_t.yy;
+    jac.d_v_b = -0.5f * a_b * g_b * (s.v_b + ty_b) - 0.25f * k_b * s.g_b.yy;
+    jac.d_u_tl = -0.5f * a_t * g_t * (s.u_tl + tx_t) - 0.25f * k_t * s.g_t.xy;
+    jac.d_u_tr = -0.5f * a_t * g_t * (s.u_tr + tx_t) - 0.25f * k_t * s.g_t.xy;
+    jac.d_u_bl = -0.5f * a_b * g_b * (s.u_bl + tx_b) - 0.25f * k_b * s.g_b.xy;
+    jac.d_u_br = -0.5f * a_b * g_b * (s.u_br + tx_b) - 0.25f * k_b * s.g_b.xy;
+    jac.d_beta_t = -0.5f * s.g_t.J * xi_t * unorm_sq_pow_t * g_t;
+    jac.d_beta_b = -0.5f * s.g_b.J * xi_b * unorm_sq_pow_b * g_b;
 
     // Effective pressure terms, see get_tau_bx_jac.
     float Ht = fmaxf(s.H_t, FLOTATION_H_MIN);
     float Hb = fmaxf(s.H_b, FLOTATION_H_MIN);
     float dxip_t = (s.xi_t > 0.0f && s.xi_t < 1.0f) ? s.p * powf(s.xi_t, s.p - 1.0f) : 0.0f;
     float dxip_b = (s.xi_b > 0.0f && s.xi_b < 1.0f) ? s.p * powf(s.xi_b, s.p - 1.0f) : 0.0f;
-    float dbeff_dH_t   = s.beta_t * dxip_t * s.dxi_t;
-    float dbeff_dH_b   = s.beta_b * dxip_b * s.dxi_b;
-    float dbeff_dbed_t = s.beta_t * dxip_t / (RHO_I_OVER_RHO_W * Ht);
-    float dbeff_dbed_b = s.beta_b * dxip_b / (RHO_I_OVER_RHO_W * Hb);
-    //jac.d_H_t   = -0.5f * dbeff_dH_t   * unorm_sq_pow_t * s.v_c;
-    //jac.d_H_b   = -0.5f * dbeff_dH_b   * unorm_sq_pow_b * s.v_c;
-    //jac.d_bed_t = -0.5f * dbeff_dbed_t * unorm_sq_pow_t * s.v_c;
-    //jac.d_bed_b = -0.5f * dbeff_dbed_b * unorm_sq_pow_b * s.v_c;
+    float dbeff_dH_t   = s.g_t.J * s.beta_t * dxip_t * s.dxi_t;
+    float dbeff_dH_b   = s.g_b.J * s.beta_b * dxip_b * s.dxi_b;
+    float dbeff_dbed_t = s.g_t.J * s.beta_t * dxip_t / (RHO_I_OVER_RHO_W * Ht);
+    float dbeff_dbed_b = s.g_b.J * s.beta_b * dxip_b / (RHO_I_OVER_RHO_W * Hb);
+    //jac.d_H_t   = -0.5f * dbeff_dH_t   * unorm_sq_pow_t * g_t;
+    //jac.d_H_b   = -0.5f * dbeff_dH_b   * unorm_sq_pow_b * g_b;
+    //jac.d_bed_t = -0.5f * dbeff_dbed_t * unorm_sq_pow_t * g_t;
+    //jac.d_bed_b = -0.5f * dbeff_dbed_b * unorm_sq_pow_b * g_b;
     return jac;
 }
 

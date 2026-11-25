@@ -96,6 +96,10 @@ class Multigrid:
         self.restrict_cell(fine_grid.state.dpsi_dbed.data,coarse_grid.state.dpsi_dbed.data)
         self.restrict_cell(fine_grid.state.xi.data,coarse_grid.state.xi.data)
         self.restrict_cell(fine_grid.state.dxi_dH.data,coarse_grid.state.dxi_dH.data)
+        # bed metric of the sliding law: restricted, like the flags (averaged J is
+        # the coarse cell's true bed area; the slope of the averaged bed is not)
+        for name in ('met_J', 'met_xx', 'met_xy', 'met_yy'):
+            self.restrict_cell(getattr(fine_grid.state,name).data,getattr(coarse_grid.state,name).data)
         self.restrict_cell(fine_grid.state.mask.data,coarse_grid.state.mask.data,method='max')
 
     def restrict_geometry(self,fine_grid,coarse_grid):
@@ -119,6 +123,7 @@ class Multigrid:
         coarse_grid.sliding.u0.set(fine_grid.sliding.u0.value)
         coarse_grid.sliding.b.set(fine_grid.sliding.b.value)
         coarse_grid.sliding.water_fraction.set(fine_grid.sliding.water_fraction.value)
+        coarse_grid.sliding.metric.set(fine_grid.sliding.metric.value)
         coarse_grid.sliding.N_scale_H.set(fine_grid.sliding.N_scale_H.value)
         coarse_grid.sliding.N_floor_H.set(fine_grid.sliding.N_floor_H.value)
 
@@ -387,6 +392,13 @@ class MGStateManager:
             restrict=lambda f,c: mg.restrict_cell(f.data,c.data,method='avg'),
             name="dxi_dH",
         )
+        for met_name in ('met_J', 'met_xx', 'met_xy', 'met_yy'):
+            setattr(self, met_name, HierarchyFieldManager(
+                mg.levels,
+                getter=lambda g, n=met_name: getattr(g.state, n),
+                restrict=lambda f,c: mg.restrict_cell(f.data,c.data,method='avg'),
+                name=met_name,
+            ))
 
         self.mask = HierarchyFieldManager(
             mg.levels,
@@ -563,6 +575,13 @@ class MGSlidingManager:
             getter=lambda g: g.sliding.water_fraction,
             restrict=lambda f,c: c.set(f.value),
             name="water_fraction",
+        )
+
+        self.metric = HierarchyFieldManager(
+            mg.levels,
+            getter=lambda g: g.sliding.metric,
+            restrict=lambda f,c: c.set(f.value),
+            name="metric",
         )
 
         self.N_scale_H = HierarchyFieldManager(
@@ -1509,6 +1528,8 @@ class FASAdjointSolver:
         # cell mixing floating and grounded children (xi ~ 0) it is ~1/H, which
         # with a large beta made this level's smoother unstable (2026-09-17)
         mg.restrict_cell(level.grid.state.dxi_dH.data,next_level.grid.state.dxi_dH.data)
+        for name in ('met_J', 'met_xx', 'met_xy', 'met_yy'):
+            mg.restrict_cell(getattr(level.grid.state,name).data,getattr(next_level.grid.state,name).data)
         mg.restrict_cell(level.grid.state.mask.data,next_level.grid.state.mask.data,method='max')
 
         # Restrict adjoint solution to child

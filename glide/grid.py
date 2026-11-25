@@ -16,6 +16,12 @@ class State:
     phi: Field | None = None
     xi: Field | None = None
     dxi_dH: Field | None = None      # d xi / dH (drag Jacobian); restricted, not recomputed, on coarse adjoint levels
+    # Bed metric of the sliding law (BED METRIC, cuda/common.cu): area factor J and
+    # h = grad(bed) grad(bed)^T. Written by compute_bed_metric, restricted on coarse levels.
+    met_J: Field | None = None
+    met_xx: Field | None = None
+    met_xy: Field | None = None
+    met_yy: Field | None = None
     psi: Field | None = None
     dpsi_dH: Field | None = None     # d psi / dH of the calving flag (transport Jacobian)
     dpsi_dbed: Field | None = None   # d psi / d bed (bed gradient)
@@ -192,8 +198,22 @@ class Sliding:
                                   grounded ice (used when N_scale_H > 0)")})
         )
 
+    metric: Constant = field(
+        default_factory=lambda: Constant(
+            value=cp.float32(1.0),
+            name='metric',
+            units='',
+            attrs={'long_name': ("bed-slope metric terms in the drag (1 on, 0 off): the \
+                                  sliding speed includes w_b = u_b . grad(bed) and the \
+                                  traction is integrated over the bed area \
+                                  sqrt(1 + |grad(bed)|^2) dx dy, i.e. tau_b = J beta xi^p \
+                                  K(|u_b|) (I + grad(bed) grad(bed)^T) u_b. 0 = the \
+                                  horizontal-only drag (flat-bed limit). A beta inverted \
+                                  with one setting is not consistent with the other.")})
+        )
+
     def __repr__(self):
-        return f'{self.beta.compact_string}\n{self.m}\n{self.u_reg}\n{self.water_drag}\n{self.p}\n{self.u0}\n{self.b}\n{self.water_fraction}\n{self.N_scale_H}\n{self.N_floor_H}'
+        return f'{self.beta.compact_string}\n{self.m}\n{self.u_reg}\n{self.water_drag}\n{self.p}\n{self.u0}\n{self.b}\n{self.water_fraction}\n{self.N_scale_H}\n{self.N_floor_H}\n{self.metric}'
 
 @dataclass
 class Calving:
@@ -471,7 +491,24 @@ class Grid:
             attrs={'long_name':'d xi / dH of the flotation fraction, (1 - xi)/H where 0 < xi < 1; '
                                'RESTRICTED (not recomputed) on coarse adjoint levels, for the drag Jacobian'})
 
-        return State(u=u,v=v,ud=ud,vd=vd,H=H,H_prev=H_prev,phi=phi,xi=xi,dxi_dH=dxi_dH,psi=psi,dpsi_dH=dpsi_dH,dpsi_dbed=dpsi_dbed,mask=mask)
+        # Bed metric: J starts at 1 (flat), so a metric that was never computed
+        # reads as "off", not as zero drag.
+        met = {}
+        for name, fill, long_name in (
+                ('met_J', 1.0, 'bed area per unit horizontal area, sqrt(1 + |grad bed|^2)'),
+                ('met_xx', 0.0, 'bed metric excess (d bed/dx)^2'),
+                ('met_xy', 0.0, 'bed metric excess (d bed/dx)(d bed/dy)'),
+                ('met_yy', 0.0, 'bed metric excess (d bed/dy)^2')):
+            met[name] = Field(
+                data=cp.full((self.ny,self.nx),fill,dtype=cp.float32),
+                grid_entity=GridEntity.CELL,
+                dx=self.dx,
+                grid=self,
+                name=name,
+                units='',
+                attrs={'long_name':long_name + '; RESTRICTED (not recomputed) on coarse levels, for the basal drag'})
+
+        return State(u=u,v=v,ud=ud,vd=vd,H=H,H_prev=H_prev,phi=phi,xi=xi,dxi_dH=dxi_dH,psi=psi,dpsi_dH=dpsi_dH,dpsi_dbed=dpsi_dbed,mask=mask,**met)
 
     def _allocate_adjoint_state(self):
         lambda_u = Field(

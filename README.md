@@ -138,7 +138,9 @@ block of the Jacobian annihilates $\delta\bar{\mathbf u} = \delta\mathbf u_d$.
   exactly: $\bar u = 2\tau_d^{\,n}H/((n+2)B^n)$ with
   $\mathbf u_d = \bar{\mathbf u}$.
 
-Metric terms from the sloping $\zeta$ coordinate are neglected by design.
+Metric terms from the sloping $\zeta$ coordinate are neglected by design in the
+membrane and shear stresses. The basal traction is the exception: it is
+evaluated on the sloping bed (see *Basal drag*).
 
 ### Rheology
 
@@ -203,22 +205,54 @@ columns, floating ice, and calving fronts are left exactly unchanged.
 
 ### Basal drag
 
+Ice slides along the bed $z = b(x,y)$, so the basal velocity has a vertical
+component $w_b = \mathbf u_b\cdot\nabla b$ and the traction acts on the bed
+area $J\,dx\,dy$, not on its horizontal footprint. With the sliding speed
+$U_b$ and the metric of the bed,
+
 $$
-\boldsymbol\tau_b = \Big(\beta\,\xi^{p}\,K(|\mathbf u_b|) + \beta_w\Big)\,\mathbf u_b,
+U_b^2 = |\mathbf u_b|^2 + w_b^2 = \mathbf u_b^{T}\mathbf G\,\mathbf u_b,
 \qquad
-K = \big(|\mathbf u_b|^2 + u_\text{reg}\big)^{\frac{m-1}{2}}
-    \left(1 + \frac{|\mathbf u_b|}{u_0}\right)^{-b}.
+\mathbf G = \mathbf I + \nabla b\,\nabla b^{T},
+\qquad
+J = \sqrt{1 + |\nabla b|^2},
 $$
 
+the drag is the derivative of the dissipation potential
+$\int J\,\beta\,\xi^p\,\Psi(U_b^2)\,dx\,dy$ ($\Psi' = K/2$) with respect to
+the horizontal velocity:
+
+$$
+\boldsymbol\tau_b = J\,\beta\,\xi^{p}\,K(U_b)\,\mathbf G\,\mathbf u_b + \beta_w\,\mathbf u_b,
+\qquad
+K = \big(U_b^2 + u_\text{reg}\big)^{\frac{m-1}{2}}
+    \left(1 + \frac{U_b}{u_0}\right)^{-b}.
+$$
+
+$\mathbf G$ is anisotropic: sliding across a slope is resisted more than
+sliding along it, and the $\partial_x b\,\partial_y b$ term couples the two
+momentum equations even for linear sliding. On a flat bed $J = 1$,
+$\mathbf G = \mathbf I$.
+
+- `sliding.metric` (default on): the bed-slope terms above. Off sets $J = 1$,
+  $\mathbf G = \mathbf I$, the horizontal-only drag. $J$ and
+  $\nabla b\,\nabla b^T$ are cell fields (`state.met_J`, `met_xx`, `met_xy`,
+  `met_yy`) computed from the centred bed slope on the finest level and, like
+  the flotation flags, restricted rather than recomputed on coarse levels: the
+  averaged $J$ is the true bed area of a coarse cell, while the slope of the
+  averaged bed loses the roughness. The adjoint treats them as fixed
+  parameters, so the `bed` gradient does not include the slope dependence of
+  the drag. A `beta` inverted with one setting of the switch is not consistent
+  with a forward run using the other.
+
 - `sliding.beta`, `m`: Weertman coefficient and exponent
-  ($\tau_b \propto |\mathbf u_b|^m$). `u_reg` regularizes $|\mathbf u_b|$ near
-  zero.
+  ($\tau_b \propto U_b^m$). `u_reg` regularizes $U_b$ near zero.
 - `sliding.u0`, `b`: regularized-Coulomb transition speed and exponent. With
   $b = 0$ (the default) or $u_0 = 0$ the last factor is 1 and the law is pure
-  Weertman. Otherwise the drag is Weertman for $|\mathbf u_b| \ll u_0$ and
-  scales as $|\mathbf u_b|^{m-b}$ for $|\mathbf u_b| \gg u_0$: $b = m$ is the
+  Weertman. Otherwise the drag is Weertman for $U_b \ll u_0$ and
+  scales as $U_b^{m-b}$ for $U_b \gg u_0$: $b = m$ is the
   Joughin et al. (2019) form, capped at $\beta\,\xi^p u_0^m$, and $b > m$ is
-  rate-weakening above $|\mathbf u_b| = m u_0 / (b - m)$.
+  rate-weakening above $U_b = m u_0 / (b - m)$.
 - `sliding.water_fraction` ($f$): subglacial water pressure as a fraction of
   overburden, $p_w = \max(p_\text{ocean}, f p_i)$, so
   $\xi_f \to \min(\xi_f, 1 - f)$ and the ocean sets $N$ only within $1 - f$ of
@@ -233,7 +267,8 @@ $$
   This makes the Coulomb cap proportional to $N$. The floor keeps drag on thin
   grounded ice.
 - `sliding.water_drag` ($\beta_w$): a small linear drag everywhere, which
-  keeps floating ice and ice-free cells well posed.
+  keeps floating ice and ice-free cells well posed. It is a regularization of
+  the horizontal velocity and carries no bed metric.
 
 ### Mass conservation
 
@@ -290,9 +325,10 @@ Diffusivity switches smoothly between the cold and temperate values. Water
 content above the pressure-melting point drains at rate $r_d$. The scaled
 vertical velocity $\omega$ is integrated from the *realized* thickness change
 of the momentum step, which makes a uniform field an exact discrete solution.
-The basal boundary condition is geothermal plus frictional heat
-($\boldsymbol\tau_b\cdot\mathbf u_b$). Strain heating comes from the MOLHO
-shear profile. `ThermalModel` (in `glide.model`) operator-splits this solve
+The basal boundary condition is geothermal plus frictional heat, the work of
+the drag on the sliding velocity per unit horizontal area
+($J\,\beta\,\xi^p K(U_b)\,U_b^2$, bed metric included). Strain heating comes
+from the MOLHO shear profile. `ThermalModel` (in `glide.model`) operator-splits this solve
 with the momentum step. It rebuilds the 3D velocity from
 $(\bar{\mathbf u}, \mathbf u_d)$, solves the enthalpy with column Newton/Thomas
 sweeps, and writes the Arrhenius rate factor back to `rheology.B` on every
@@ -356,8 +392,10 @@ the stress scheme.
 ## Tests and notes
 
 `tests/` contains the verification scripts. The momentum and adjoint tests
-cover SSA reduction, JVP against finite differences, adjoint consistency, and
-gradients in `beta` and `bed`. The enthalpy tests cover the cold column,
+cover SSA reduction, JVP against finite differences, adjoint consistency,
+gradients in `beta` and `bed`, and the bed-slope metric of the drag
+(`metric_test.py`: plane-bed traction, a float64 reference of the discrete
+drag and its Jacobian, symmetry, the `beta` gradient, and restriction). The enthalpy tests cover the cold column,
 advection, Stefan, horizontal advection, and conservation cases. `notes/`
 holds the enthalpy derivation, its discretization, and the documentation of
 the enthalpy tests.

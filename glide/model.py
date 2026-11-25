@@ -276,17 +276,39 @@ class ThermalModel:
         xip = cp.where(xi > 0.0, cp.power(cp.maximum(xi, 1e-30), p), 0.0)
         return sliding.beta.data * xip
 
+    def _basal_metric_terms(self, u_cell, v_cell):
+        """Bed-metric quantities of the drag at cell centres (BED METRIC,
+        cuda/common.cu), for cell-centred basal velocity components:
+
+            J        bed area per unit horizontal area
+            S        full sliding speed squared, |u_b|^2 + w_b^2
+            (Gu, Gv) (I + grad(bed) grad(bed)^T) u_b, the direction of the
+                     horizontal traction
+
+        The momentum drag per unit horizontal area is J beta xi^p K(S) (Gu, Gv)
+        (stress.cu). sliding.metric = 0 gives J = 1, S = |u_b|^2, (Gu, Gv) = u_b.
+        """
+        state = self.ops.grid.state
+        tx = state.met_xx.data * u_cell + state.met_xy.data * v_cell   # w_b bed_x
+        ty = state.met_xy.data * u_cell + state.met_yy.data * v_cell   # w_b bed_y
+        S = u_cell**2 + v_cell**2 + tx * u_cell + ty * v_cell
+        return state.met_J.data, S, u_cell + tx, v_cell + ty
+
     def _compute_frictional_heating(self):
-        """Basal frictional heat flux Q_fh = tau_b . u_b  (W/m^2).
+        """Basal frictional heat flux Q_fh = tau_b . u_b per unit HORIZONTAL
+        area (W/m^2).
 
-        In GLIDE's head units the basal drag is tau_b/(rho g) = beta xi^p
-        (|u|^2 + u_reg)^((m-1)/2) |u| with |u| in m/yr and u_reg in (m/yr)^2
-        (stress.cu), so
+        In GLIDE's head units the basal traction is beta xi^p K(S) times the
+        sliding velocity along the bed, K(S) = (S + u_reg)^((m-1)/2) times the
+        Coulomb factor, with S = |u_b|^2 + w_b^2 the full sliding speed squared
+        (w_b = u_b . grad(bed)) in (m/yr)^2 (stress.cu). Integrated over the
+        bed area J dx dy,
 
-            Q_fh = (rho g / SEC_PER_YR) beta xi^p (|u|^2 + u_reg)^((m-1)/2) |u|^2.
+            Q_fh = (rho g / SEC_PER_YR) J beta xi^p K(S) S,
 
-        Gated by the same xi^p as the momentum drag so floating margins get no
-        spurious friction.
+        which is exactly the work the momentum drag does on u_b. Gated by the
+        same xi^p as the momentum drag so floating margins get no spurious
+        friction.
         """
         grid = self.ops.grid
         sliding = grid.sliding
@@ -297,12 +319,12 @@ class ThermalModel:
 
         u_cell = 0.5 * (u_bed[:, 1:] + u_bed[:, :-1])
         v_cell = 0.5 * (v_bed[1:, :] + v_bed[:-1, :])
-        speed2 = u_cell**2 + v_cell**2
+        J, speed2, _, _ = self._basal_metric_terms(u_cell, v_cell)
         m = float(sliding.m.value)
         u_reg = float(sliding.u_reg.value)
         scale = cp.float32(self.rho_i * self.g / self.SEC_PER_YR)  # head->Pa, /yr->/s
         self.ops.enthalpy_forcing.Q_fh[:] = (
-            scale * self._drag_coefficient() * (speed2 + u_reg) ** ((m - 1.0) / 2.0) * speed2
+            scale * J * self._drag_coefficient() * (speed2 + u_reg) ** ((m - 1.0) / 2.0) * speed2
             * _coulomb_factor(speed2 + u_reg, float(sliding.b.value), float(sliding.u0.value)))
 
     def _compute_strain_heating(self):
@@ -315,9 +337,11 @@ class ThermalModel:
 
             phi_shear(sigma) = tau_b * (u_s - u_b) * (n+1)/H * (1 - sigma)^(n+1),
 
-        peaked at the bed. tau_b is the physical basal drag [Pa]; u_s, u_b are
-        cell speeds [m/yr]. Zero under SSA (u_s = u_b). Membrane dissipation is
-        neglected.
+        peaked at the bed. tau_b is the magnitude of the basal drag of the
+        momentum balance [Pa] (per unit horizontal area, so including the bed
+        metric: J beta xi^p K(S) |(I + grad(bed) grad(bed)^T) u_b|); u_s, u_b
+        are horizontal cell speeds [m/yr]. Zero under SSA (u_s = u_b). Membrane
+        dissipation is neglected.
         """
         grid = self.ops.grid
         ph = self.ops.enthalpy_forcing.phi_strain
@@ -331,12 +355,14 @@ class ThermalModel:
         u = grid.state.u.data; v = grid.state.v.data
         ud = grid.state.ud.data; vd = grid.state.vd.data
         ubx = u - ud; uby = v - vd; usx = u + ud / (n + 1.0); usy = v + vd / (n + 1.0)
-        ub = cp.hypot(0.5 * (ubx[:, 1:] + ubx[:, :-1]), 0.5 * (uby[1:] + uby[:-1]))
+        ubx_c = 0.5 * (ubx[:, 1:] + ubx[:, :-1]); uby_c = 0.5 * (uby[1:] + uby[:-1])
+        ub = cp.hypot(ubx_c, uby_c)
+        J, S, Gu, Gv = self._basal_metric_terms(ubx_c, uby_c)
         us = cp.hypot(0.5 * (usx[:, 1:] + usx[:, :-1]), 0.5 * (usy[1:] + usy[:-1]))
         H = cp.maximum(grid.state.H.data, 1.0)
-        tau_b = (cp.float32(self.rho_i * self.g) * self._drag_coefficient()
-                 * (ub**2 + u_reg) ** ((m - 1.0) / 2.0) * ub
-                 * _coulomb_factor(ub**2 + u_reg, float(sliding.b.value), float(sliding.u0.value)))                   # Pa
+        tau_b = (cp.float32(self.rho_i * self.g) * J * self._drag_coefficient()
+                 * (S + u_reg) ** ((m - 1.0) / 2.0) * cp.hypot(Gu, Gv)
+                 * _coulomb_factor(S + u_reg, float(sliding.b.value), float(sliding.u0.value)))                   # Pa
         dU = cp.maximum(us - ub, 0.0) / cp.float32(self.SEC_PER_YR)     # m/s
         pref = tau_b * dU * (n + 1.0) / H                              # W/m^3 at the bed
         for k in range(self.ops.nz):

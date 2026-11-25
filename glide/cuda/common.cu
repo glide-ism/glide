@@ -229,6 +229,44 @@ __device__ __forceinline__ DualFloat get_cell(const float* __restrict__ arr, con
 }
 
 /* =====================================================================
+   BED METRIC (single source of truth)
+
+   The drag acts on the bed surface z = bed(x,y), not on its horizontal
+   footprint. With the basal velocity tangent to the bed, w_b = u_b . grad(bed),
+   the sliding speed and the bed area per unit horizontal area are
+
+       |u_b|^2 = u^T (I + h) u,   h = grad(bed) grad(bed)^T
+       J       = sqrt(1 + |grad(bed)|^2)
+
+   Four cell fields carry this: J and the three components of h (the excess
+   of the metric tensor over the identity, so a flat bed is J = 1, h = 0 and
+   adds exact zeros to the drag). They are written by compute_bed_metric
+   (viscosity.cu) on the level that owns the bed and RESTRICTED, not
+   recomputed, on coarser levels: the average of J is the true bed area of
+   the coarse cell and the average of h stays positive semi-definite, whereas
+   the slope of the averaged bed loses the roughness. Consumed only by
+   get_tau_bx_jac / get_tau_by_jac (stress.cu). sliding.metric = 0 writes the
+   flat values.
+
+   y increases with DECREASING row index (the mass flux and the driving
+   stress difference "top" minus "bottom"), so bed_y = (bed[i-1] - bed[i+1]) / 2dx.
+   ===================================================================== */
+struct BedMetric {
+    float J;            // sqrt(1 + bed_x^2 + bed_y^2)
+    float xx, xy, yy;   // bed_x^2, bed_x bed_y, bed_y^2
+};
+
+__device__ __forceinline__ BedMetric get_bed_metric(
+    const float* __restrict__ met_J, const float* __restrict__ met_xx,
+    const float* __restrict__ met_xy, const float* __restrict__ met_yy,
+    int i, int j, int ny, int nx) {
+    i = max(min(i,ny - 1),0);
+    j = max(min(j,nx - 1),0);
+    int idx = i * nx + j;
+    return {met_J[idx],met_xx[idx],met_xy[idx],met_yy[idx]};
+}
+
+/* =====================================================================
    CONSTRAINT CONVENTION (single source of truth)
 
    Constrained dofs are Dirichlet velocity facets (u/ud at j in {0,nx},

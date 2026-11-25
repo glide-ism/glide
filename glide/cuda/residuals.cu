@@ -19,6 +19,10 @@ void compute_residual(
     const float* __restrict__ dpsi_dH,
     const float* __restrict__ xi,
     const float* __restrict__ dxi_dH,
+    const float* __restrict__ met_J,
+    const float* __restrict__ met_xx,
+    const float* __restrict__ met_xy,
+    const float* __restrict__ met_yy,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -300,7 +304,7 @@ void compute_residual(
 	    float dxi_c = get_cell(dxi_dH,i,j,ny,nx);
 	    float beta_l = get_cell(beta,i,j-1,ny,nx);
 	    float beta_c = get_cell(beta,i,j,ny,nx);
-	    TauBxJacobian tau_bx = get_tau_bx_jac({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    TauBxJacobian tau_bx = get_tau_bx_jac({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j-1,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 	    ru_l += tau_bx.res;
             rud_l -= tau_bx.res;
 	    }
@@ -509,7 +513,7 @@ void compute_residual(
 	    float beta_t = get_cell(beta,i-1,j,ny,nx);
 	    float beta_c = get_cell(beta,i,j,ny,nx);
 
-	    TauByJacobian tau_by = get_tau_by_jac({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    TauByJacobian tau_by = get_tau_by_jac({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i-1,j,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 	    rv_t += tau_by.res;
             rvd_t -= tau_by.res;
 	    }
@@ -567,6 +571,10 @@ void compute_jvp(
     const float* __restrict__ dpsi_dH,
     const float* __restrict__ xi,
     const float* __restrict__ dxi_dH,
+    const float* __restrict__ met_J,
+    const float* __restrict__ met_xx,
+    const float* __restrict__ met_xy,
+    const float* __restrict__ met_yy,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -821,7 +829,7 @@ void compute_jvp(
 	    float dxi_c  = get_cell(dxi_dH,i,j,ny,nx);
 	    float beta_l = get_cell(beta,i,j-1,ny,nx);
 	    float beta_c = get_cell(beta,i,j,ny,nx);
-	    DualFloat tau_bx = get_tau_bx_dual({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    DualFloat tau_bx = get_tau_bx_dual({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j-1,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 	    d_ru_l += tau_bx.d;
 	    d_rud_l -= tau_bx.d;
 	    }
@@ -1010,7 +1018,7 @@ void compute_jvp(
 	    float beta_t     = get_cell(beta,i-1,j,ny,nx);
 	    float beta_c     = get_cell(beta,i,j,ny,nx);
 
-	    DualFloat tau_by = get_tau_by_dual({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    DualFloat tau_by = get_tau_by_dual({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i-1,j,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 	    d_rv_t += tau_by.d;
 	    d_rvd_t -= tau_by.d;
 	    }
@@ -1069,6 +1077,10 @@ void compute_vjp(
     const float* __restrict__ dpsi_dH,
     const float* __restrict__ xi,
     const float* __restrict__ dxi_dH,
+    const float* __restrict__ met_J,
+    const float* __restrict__ met_xx,
+    const float* __restrict__ met_xy,
+    const float* __restrict__ met_yy,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -1475,7 +1487,7 @@ void compute_vjp(
 	    float dxi_c  = get_cell(dxi_dH,i,j,ny,nx);
 	    float beta_l = get_cell(beta,i,j-1,ny,nx);
 	    float beta_c = get_cell(beta,i,j,ny,nx);
-	    TauBxJacobian j_tau_bx = get_tau_bx_jac({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    TauBxJacobian j_tau_bx = get_tau_bx_jac({ub_l,ub_ll,ub_r,vb_tl,vb_tr,vb_bl,vb_br,H_l,H_c,xi_l,xi_c,dxi_l,dxi_c,beta_l,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j-1,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 
 
 	    float lambda_u_l = get_vfacet(lambda_u,i,j,ny,nx);
@@ -1791,7 +1803,7 @@ void compute_vjp(
 	    float beta_t = get_cell(beta,i-1,j,ny,nx);
 	    float beta_c = get_cell(beta,i,j,ny,nx);
 
-	    TauByJacobian j_tau_by = get_tau_by_jac({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp});
+	    TauByJacobian j_tau_by = get_tau_by_jac({vb_t,vb_tt,vb_b,ub_tl,ub_tr,ub_bl,ub_br,H_t,H_c,xi_t,xi_c,dxi_t,dxi_c,beta_t,beta_c,m,u_reg,water_drag,p,u0,u0_exp,get_bed_metric(met_J,met_xx,met_xy,met_yy,i-1,j,ny,nx),get_bed_metric(met_J,met_xx,met_xy,met_yy,i,j,ny,nx)});
 
 	    float lambda_v_t = get_hfacet(lambda_v,i,j,ny,nx);
 	    float lambda_vd_t = get_hfacet(lambda_vd,i,j,ny,nx);

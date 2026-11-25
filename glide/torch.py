@@ -6,6 +6,11 @@ import cupy as cp
 # than have every step on the graph carry six level-sized copies.
 _FLAGS = ('phi', 'psi', 'dpsi_dH', 'dpsi_dbed', 'xi', 'dxi_dH')
 
+# The bed metric of the sliding law. A function of the bed alone (no solver
+# history, unlike relaxed flags), so backward always regenerates it from the
+# bed it has just restored.
+_METRIC = ('met_J', 'met_xx', 'met_xy', 'met_yy')
+
 
 def _shared_copy(model, key, array):
     """A torch copy of a model field that changes rarely between steps (the
@@ -156,6 +161,10 @@ class GlideStep(torch.autograd.Function):
         else:
             for name, value in zip(_FLAGS, flags):
                 getattr(model.mg.state, name).set(cp.asarray(value.data),start_level=level)
+
+        model.mg.levels[level].forward_operators.compute_metric()
+        for name in _METRIC:
+            getattr(model.mg.state, name).restrict_down(level)
 
         # autograd passes None for outputs the objective never touched;
         # model.backward treats None as a zero adjoint forcing

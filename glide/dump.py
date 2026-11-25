@@ -22,7 +22,8 @@ import cupy as cp
 import numpy as np
 
 _CELL_FIELDS = {
-    'state': ('H', 'H_prev', 'mask', 'phi', 'psi', 'xi', 'dxi_dH', 'dpsi_dH', 'dpsi_dbed'),
+    'state': ('H', 'H_prev', 'mask', 'phi', 'psi', 'xi', 'dxi_dH', 'dpsi_dH', 'dpsi_dbed',
+              'met_J', 'met_xx', 'met_xy', 'met_yy'),
     'geometry': ('bed', 'depth'),
     'rheology': ('B',),
     'sliding': ('beta',),
@@ -33,7 +34,7 @@ _FACET_FIELDS = ('u', 'v', 'ud', 'vd')
 _CONSTANTS = {
     'geometry': ('thklim', 'sigmoid_c'),
     'rheology': ('n', 'eps_reg', 'H_reg'),
-    'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'b', 'water_fraction', 'N_scale_H', 'N_floor_H'),
+    'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'b', 'water_fraction', 'N_scale_H', 'N_floor_H', 'metric'),
     'calving': ('timescale', 'H_c'),
 }
 
@@ -101,6 +102,8 @@ def load_solve_state(path, n_levels=None, use_fast_math=True):
     mg = model.mg
     # dumps written before sliding.b existed had the exponent tied to m
     meta['constants'].setdefault('sliding.b', meta['constants']['sliding.m'])
+    # dumps written before the bed-slope metric existed used the horizontal-only drag
+    meta['constants'].setdefault('sliding.metric', 0.0)
     for key, val in meta['constants'].items():
         group, name = key.split('.')
         getattr(getattr(mg.levels[0], group), name).set(val)
