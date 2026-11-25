@@ -76,7 +76,7 @@ void compute_gradient_beta(
 	    float lam_eff = row_free * (get_vfacet(lambda_u,i,j,ny,nx) - get_vfacet(lambda_ud,i,j,ny,nx));
 
 	    if (j>0     )  {atomicAdd(&grad_beta[i * nx + j - 1],lam_eff * j_tau_bx.d_beta_l);}
-	    if (j<(nx-1))  {atomicAdd(&grad_beta[i * nx + j]    ,lam_eff * j_tau_bx.d_beta_r);}
+	    if (j<nx    )  {atomicAdd(&grad_beta[i * nx + j]    ,lam_eff * j_tau_bx.d_beta_r);}
  	}
 
 	if (has_v){
@@ -104,7 +104,7 @@ void compute_gradient_beta(
 	    float lam_eff = row_free * (get_hfacet(lambda_v,i,j,ny,nx) - get_hfacet(lambda_vd,i,j,ny,nx));
 
 	    if (i>0     ) {atomicAdd(&grad_beta[(i-1) * nx + j],lam_eff * j_tau_by.d_beta_t);}
-	    if (i<(ny-1)) {atomicAdd(&grad_beta[i * nx + j]    ,lam_eff * j_tau_by.d_beta_b);}
+	    if (i<ny    ) {atomicAdd(&grad_beta[i * nx + j]    ,lam_eff * j_tau_by.d_beta_b);}
 	}
     }
 }
@@ -187,7 +187,7 @@ void compute_gradient_bed(
             float lambda_u_l    = (j > 0 && j < nx) ? get_vfacet(lambda_u,i,j,ny,nx) : 0.0f;
 
 	    if (j>0     )  {atomicAdd(&grad_bed[i * nx + j - 1],-lambda_u_l * j_tau_dx.d_bed_l);}
-	    if (j<(nx-1))  {atomicAdd(&grad_bed[i * nx + j]    ,-lambda_u_l * j_tau_dx.d_bed_r);}
+	    if (j<nx    )  {atomicAdd(&grad_bed[i * nx + j]    ,-lambda_u_l * j_tau_dx.d_bed_r);}
 	    }
 	    {
 	    // Basal drag through the flotation fraction xi(H, bed): the drag
@@ -212,7 +212,7 @@ void compute_gradient_bed(
 	    float row_free = (j > 0 && j < nx);
 	    float lam_eff = row_free * (get_vfacet(lambda_u,i,j,ny,nx) - get_vfacet(lambda_ud,i,j,ny,nx));
 	    if (j>0     )  {atomicAdd(&grad_bed[i * nx + j - 1],lam_eff * j_tau_bx.d_bed_l);}
-	    if (j<(nx-1))  {atomicAdd(&grad_bed[i * nx + j]    ,lam_eff * j_tau_bx.d_bed_r);}
+	    if (j<nx    )  {atomicAdd(&grad_bed[i * nx + j]    ,lam_eff * j_tau_bx.d_bed_r);}
 	    }
  	}
 
@@ -231,7 +231,7 @@ void compute_gradient_bed(
 	    float lambda_v_t    = (i > 0 && i < ny) ? get_hfacet(lambda_v,i,j,ny,nx) : 0.0f;
 
 	    if (i>0     ) {atomicAdd(&grad_bed[(i-1) * nx + j],-lambda_v_t * j_tau_dy.d_bed_t);}
-	    if (i<(ny-1)) {atomicAdd(&grad_bed[i * nx + j]    ,-lambda_v_t * j_tau_dy.d_bed_b);}
+	    if (i<ny    ) {atomicAdd(&grad_bed[i * nx + j]    ,-lambda_v_t * j_tau_dy.d_bed_b);}
 	    }
 	    {
 	    float vb_t  = get_hfacet(v,i,j,ny,nx)     - get_hfacet(vd,i,j,ny,nx);
@@ -253,7 +253,7 @@ void compute_gradient_bed(
 	    float row_free = (i > 0 && i < ny);
 	    float lam_eff = row_free * (get_hfacet(lambda_v,i,j,ny,nx) - get_hfacet(lambda_vd,i,j,ny,nx));
 	    if (i>0     ) {atomicAdd(&grad_bed[(i-1) * nx + j],lam_eff * j_tau_by.d_bed_t);}
-	    if (i<(ny-1)) {atomicAdd(&grad_bed[i * nx + j]    ,lam_eff * j_tau_by.d_bed_b);}
+	    if (i<ny    ) {atomicAdd(&grad_bed[i * nx + j]    ,lam_eff * j_tau_by.d_bed_b);}
 	    }
 	}
     }
