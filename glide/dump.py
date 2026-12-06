@@ -33,7 +33,7 @@ _CELL_FIELDS = {
 _FACET_FIELDS = ('u', 'v', 'ud', 'vd')
 _CONSTANTS = {
     'geometry': ('thklim', 'sigmoid_c'),
-    'rheology': ('n', 'eps_reg', 'H_reg'),
+    'rheology': ('n', 'eps_reg', 'H_reg', 'zeta_metric'),
     'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'b', 'water_fraction', 'N_scale_H', 'N_floor_H', 'metric'),
     'calving': ('timescale', 'H_c'),
 }
@@ -104,6 +104,8 @@ def load_solve_state(path, n_levels=None, use_fast_math=True):
     meta['constants'].setdefault('sliding.b', meta['constants']['sliding.m'])
     # dumps written before the bed-slope metric existed used the horizontal-only drag
     meta['constants'].setdefault('sliding.metric', 0.0)
+    # dumps written before the zeta metric existed: flat-zeta strain rates
+    meta['constants'].setdefault('rheology.zeta_metric', 0.0)
     for key, val in meta['constants'].items():
         group, name = key.split('.')
         getattr(getattr(mg.levels[0], group), name).set(val)

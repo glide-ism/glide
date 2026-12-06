@@ -60,10 +60,11 @@ else:
 beta[beta>20] = 20
 
 mg.sliding.beta.set(beta)
-mg.sliding.m.set(1./3)
+mg.sliding.m.set(1./3.)
 # Regularized-Coulomb transition speed (m/yr); 0 (default) = Weertman beta xi^p |u|^m.
 # Must match the value beta_opt.nc was inverted with (greenland_inverse.py).
-#mg.sliding.u0.set(0.0)
+mg.sliding.u0.set(300.0)
+mg.sliding.b.set(1./3.)   # exponent of (1 + |u|/u0)^(-b); b = m caps the drag, 0 = Weertman
 mg.sliding.water_drag.set(1.0e-4)
 
 ### Initialize calving
@@ -75,7 +76,7 @@ mg.calving.H_c.set(100.0)   # floating ice thinner than this calves
 
 ### Initialize forcing
 smb = dataset.smb.values
-#smb -= 1.0
+smb -= 1.0
 #smb[:] = 0.0
 mg.forcing.smb.set(smb)
 

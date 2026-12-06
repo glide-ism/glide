@@ -46,7 +46,7 @@ mg.geometry.sigmoid_c.set(1.0)
 
 ### Initialize rheology
 B = cp.zeros((ny,nx), dtype=cp.float32)
-B.fill(1e-17 ** (-1.0 / 3.0) / (917 * 9.81))
+B.fill(2e-17 ** (-1.0 / 3.0) / (917 * 9.81))
 mg.rheology.B.set(B)
 mg.rheology.eps_reg.set(1e-6)
 mg.rheology.n.set(3.0)
@@ -62,7 +62,8 @@ mg.sliding.beta.set(beta)
 mg.sliding.m.set(1./3.)
 # Regularized-Coulomb transition speed (m/yr); 0 (default) = Weertman beta xi^p |u|^m.
 # greenland_forward.py must use the same value with the beta inverted here.
-#mg.sliding.u0.set(300.0)
+mg.sliding.u0.set(300.0)
+mg.sliding.b.set(1./3)   # exponent of (1 + |u|/u0)^(-b); b = m caps the drag, 0 = Weertman
 mg.sliding.water_drag.set(1e-4)
 
 ### Initialize calving

@@ -267,6 +267,156 @@ __device__ __forceinline__ BedMetric get_bed_metric(
 }
 
 /* =====================================================================
+   ZETA METRIC (single source of truth)
+
+   The velocity profile u = ubar + ud phi(zeta) lives on terrain-following
+   surfaces z_zeta = s - zeta H, but strain rates are derivatives at fixed z:
+
+       d/dx |_z = d/dx |_zeta + zeta_x d/dzeta,    zeta_x = (dz_zeta/dx) / H
+
+   Applied to all three velocity components (w_zeta = H div_z(u) by
+   incompressibility), with g(zeta) = grad(z_zeta) = (1-zeta) grad(s) + zeta grad(base)
+   and the calibrated shear profile psi = sqrt(c_1) phi'(zeta) / H_eff:
+
+       L(zeta)  = grad(ubar) + phi grad(ud) + psi ud (x) g        horizontal gradient
+       r(zeta)  = -psi ud + g tr(L)                               u_z + grad_z(w), w/o d w/dx|_zeta
+       E^2      = < M(L) > + (1/4) < |r|^2 >
+
+   The only strain dropped relative to Stokes is the along-layer gradient
+   d w/dx|_zeta (the bridging term, second derivatives of u). On a uniformly
+   tilted slab every d/dx|_zeta vanishes and E^2 is the flat-bed invariant
+   times (1 + |grad b|^2)^2 for dip-parallel shear: the exact rotated solution.
+
+   Per cell the extra invariant is a quadratic form N in eight generalized
+   strains: a_xx, a_yy, abar (mean of the four corner shears) of ubar; the
+   same three (d_xx, d_yy, dbar) of ud; and the cell-centred p = ud:
+
+       N =  a_xx p_x Q0x + a_yy p_y Q0y + tr(a) (p.Y0) + abar (p_x Q0y + p_y Q0x)
+          + d_xx p_x Q1x + d_yy p_y Q1y + tr(d) (p.Y1) + dbar (p_x Q1y + p_y Q1x)
+          + Pxx p_x^2 + Pxy p_x p_y + Pyy p_y^2
+          + (G0 tr(a)^2 + 2 G1 tr(a) tr(d) + G2 tr(d)^2) / 4
+
+   whose 14 coefficients are zeta-moments of g and psi. The geometric part,
+   moments of g and sqrt(c_1) phi' WITHOUT the 1/H_eff of psi, is stored
+   channel-first in state.zm (compute_zeta_metric, stress.cu: the only place
+   the slopes, the clip at rock walls, n and rheology.zeta_metric enter);
+   zeta_scale applies 1/H_eff (Q, Y) and 1/H_eff^2 (P) with the thickness
+   of the cell and level at hand, the same H_eff as the shear invariant.
+   The stored fields follow the flotation-flag lifecycle (finest level,
+   frozen under freeze_phi, no slope derivative in the Jacobians) and are
+   RESTRICTED on coarser levels: N is linear in them and, for ANY H_eff,
+   the set of coefficients that keep E^2 >= 0 is convex and contains every
+   fine cell's, so block means stay admissible with the coarse thickness.
+   (Baking 1/H into the stored moments instead ties a coarse margin cell to
+   the 1/H^2 of its thinnest child and leaves a stale thickness in the
+   coefficients between flag updates; that variant went non-finite on the
+   900 m Greenland driver at dt = 20.) All zeros (flat geometry, or the
+   switch off) removes every term below exactly.
+
+   Every kernel reaches the moments through get_zeta_moments and the two
+   functions below; the stresses are 2 eta H dN/d(strain), so the velocity
+   block stays the Hessian of one functional. SSA builds do not use them.
+   ===================================================================== */
+#define ZM_CHANNELS 14
+struct ZetaMoments {
+    float Q0x, Q0y, Y0x, Y0y;
+    float Q1x, Q1y, Y1x, Y1y;
+    float Pxx, Pxy, Pyy;
+    float G0, G1, G2;
+};
+
+// Generalized strains of one cell (see above); also used for their
+// directional derivatives, N being quadratic with frozen coefficients.
+struct ZetaStrain {
+    float axx, ayy, abar;
+    float dxx, dyy, dbar;
+    float px, py;
+};
+
+__device__ __forceinline__ ZetaMoments get_zeta_moments(
+    const float* __restrict__ zm, int i, int j, int ny, int nx) {
+    i = max(min(i,ny - 1),0);
+    j = max(min(j,nx - 1),0);
+    int idx = i * nx + j;
+    int nc = ny * nx;
+    return {zm[idx],        zm[nc + idx],   zm[2*nc + idx],  zm[3*nc + idx],
+            zm[4*nc + idx], zm[5*nc + idx], zm[6*nc + idx],  zm[7*nc + idx],
+            zm[8*nc + idx], zm[9*nc + idx], zm[10*nc + idx],
+            zm[11*nc + idx], zm[12*nc + idx], zm[13*nc + idx]};
+}
+
+// Coefficients of N for a cell of inverse effective thickness h1 = 1/H_eff,
+// and their derivative with respect to h1 (for the explicit H columns).
+__device__ __forceinline__ ZetaMoments zeta_scale(const ZetaMoments& z, float h1) {
+    float h2 = h1 * h1;
+    return {z.Q0x * h1, z.Q0y * h1, z.Y0x * h1, z.Y0y * h1,
+            z.Q1x * h1, z.Q1y * h1, z.Y1x * h1, z.Y1y * h1,
+            z.Pxx * h2, z.Pxy * h2, z.Pyy * h2,
+            z.G0, z.G1, z.G2};
+}
+
+__device__ __forceinline__ ZetaMoments zeta_dscale(const ZetaMoments& z, float h1) {
+    float h2 = 2.0f * h1;
+    return {z.Q0x, z.Q0y, z.Y0x, z.Y0y,
+            z.Q1x, z.Q1y, z.Y1x, z.Y1y,
+            z.Pxx * h2, z.Pxy * h2, z.Pyy * h2,
+            0.0f, 0.0f, 0.0f};
+}
+
+// 1/H_eff of the shear invariant, and its derivative with respect to H
+__device__ __forceinline__ float zeta_h1(float H, float H_reg, float& dh1_dH) {
+    float h1 = rsqrtf(H * H + H_reg * H_reg + 1e-10f);
+    dh1_dH = -H * h1 * h1 * h1;
+    return h1;
+}
+
+// dN/d(strain): linear in the strains, so the same call gives the Hessian
+// applied to a direction. N itself is half of grad . strain.
+__device__ __forceinline__ ZetaStrain zeta_metric_grad(const ZetaMoments& z, const ZetaStrain& e) {
+    float tra = e.axx + e.ayy;
+    float trd = e.dxx + e.dyy;
+    float pY0 = e.px * z.Y0x + e.py * z.Y0y;
+    float pY1 = e.px * z.Y1x + e.py * z.Y1y;
+    float iso_a = pY0 + 0.5f * (z.G0 * tra + z.G1 * trd);
+    float iso_d = pY1 + 0.5f * (z.G1 * tra + z.G2 * trd);
+    ZetaStrain g;
+    g.axx  = e.px * z.Q0x + iso_a;
+    g.ayy  = e.py * z.Q0y + iso_a;
+    g.abar = e.px * z.Q0y + e.py * z.Q0x;
+    g.dxx  = e.px * z.Q1x + iso_d;
+    g.dyy  = e.py * z.Q1y + iso_d;
+    g.dbar = e.px * z.Q1y + e.py * z.Q1x;
+    g.px   = e.axx * z.Q0x + tra * z.Y0x + e.abar * z.Q0y
+           + e.dxx * z.Q1x + trd * z.Y1x + e.dbar * z.Q1y
+           + 2.0f * z.Pxx * e.px + z.Pxy * e.py;
+    g.py   = e.ayy * z.Q0y + tra * z.Y0y + e.abar * z.Q0x
+           + e.dyy * z.Q1y + trd * z.Y1y + e.dbar * z.Q1x
+           + 2.0f * z.Pyy * e.py + z.Pxy * e.px;
+    return g;
+}
+
+// field order of the per-cell stress arrays zs_local[8][..][..]
+#define ZS_AXX 0
+#define ZS_AYY 1
+#define ZS_ABAR 2
+#define ZS_DXX 3
+#define ZS_DYY 4
+#define ZS_DBAR 5
+#define ZS_PX 6
+#define ZS_PY 7
+__device__ __forceinline__ void zeta_to_array(const ZetaStrain& g, float* a) {
+    a[ZS_AXX] = g.axx; a[ZS_AYY] = g.ayy; a[ZS_ABAR] = g.abar;
+    a[ZS_DXX] = g.dxx; a[ZS_DYY] = g.dyy; a[ZS_DBAR] = g.dbar;
+    a[ZS_PX] = g.px;   a[ZS_PY] = g.py;
+}
+
+__device__ __forceinline__ float zeta_dot(const ZetaStrain& a, const ZetaStrain& b) {
+    return a.axx * b.axx + a.ayy * b.ayy + a.abar * b.abar
+         + a.dxx * b.dxx + a.dyy * b.dyy + a.dbar * b.dbar
+         + a.px * b.px + a.py * b.py;
+}
+
+/* =====================================================================
    CONSTRAINT CONVENTION (single source of truth)
 
    Constrained dofs are Dirichlet velocity facets (u/ud at j in {0,nx},

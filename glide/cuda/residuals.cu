@@ -23,6 +23,7 @@ void compute_residual(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
+    const float* __restrict__ zm,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -50,10 +51,11 @@ void compute_residual(
     int i = blockIdx.y * stride + (threadIdx.y - halo);
 
     __shared__ float eta_local[bny][bnx];
+    __shared__ float zs_local[8][bny][bnx];     // zeta-metric stresses (common.cu)
 
     if (i > ny || j > nx) return;
 
-    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, n, eps_reg, H_reg, dx, ny, nx);
+    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, zm, zs_local, n, eps_reg, H_reg, dx, ny, nx);
 
     __syncthreads();
 
@@ -257,6 +259,12 @@ void compute_residual(
             SigmaVertXZJacobian sigmad_xz_l = get_sigma_xz_jac({ud_l,eta_l,eta_c,H_l,H_c,get_cell(B,i,j-1,ny,nx),get_cell(B,i,j,ny,nx)},c_1,S_1,H_reg,n,eps_reg,i,j,ny,nx);
 
             rud_l += sigmad_xz_l.res;
+            }
+            {
+            float zr_u, zr_ud;
+            zeta_rows_u(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_u,zr_ud);
+            ru_l += zr_u;
+            rud_l += zr_ud;
             }
 #endif
 	
@@ -465,6 +473,12 @@ void compute_residual(
 
             rvd_t += sigmad_yz_l.res;
             }
+            {
+            float zr_v, zr_vd;
+            zeta_rows_v(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_v,zr_vd);
+            rv_t += zr_v;
+            rvd_t += zr_vd;
+            }
 #endif
             
 
@@ -575,6 +589,7 @@ void compute_jvp(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
+    const float* __restrict__ zm,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -602,10 +617,11 @@ void compute_jvp(
     int i = blockIdx.y * stride + (threadIdx.y - halo);
 
     __shared__ DualFloat eta_local[bny][bnx];
+    __shared__ DualFloat zs_local[8][bny][bnx];     // zeta-metric stresses (common.cu)
 
     if (i > ny || j > nx) return;
 
-    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, d_u, d_v, d_ud, d_vd, d_H, B, n, eps_reg, H_reg, dx, ny, nx);
+    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, d_u, d_v, d_ud, d_vd, d_H, B, zm, zs_local, n, eps_reg, H_reg, dx, ny, nx);
 
     __syncthreads();
     bool is_active = (threadIdx.x >= halo && threadIdx.x < blockDim.x - halo) &&
@@ -798,6 +814,12 @@ void compute_jvp(
             DualFloat sigmad_xz_l = get_sigma_xz_dual({ud_l,eta_l,eta_c,H_l,H_c,get_cell(B,i,j-1,ny,nx),get_cell(B,i,j,ny,nx)},c_1,S_1,H_reg,n,eps_reg,i,j,ny,nx);
 
             d_rud_l += sigmad_xz_l.d;
+            {
+            DualFloat zr_u, zr_ud;
+            zeta_rows_u(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_u,zr_ud);
+            d_ru_l += zr_u.d;
+            d_rud_l += zr_ud.d;
+            }
 #endif
             }
 
@@ -985,6 +1007,12 @@ void compute_jvp(
             DualFloat sigmad_yz_t = get_sigma_yz_dual({vd_t,eta_t,eta_b,H_t,H_b,get_cell(B,i-1,j,ny,nx),get_cell(B,i,j,ny,nx)},c_1,S_1,H_reg,n,eps_reg,i,j,ny,nx);
 
             d_rvd_t += sigmad_yz_t.d;
+            {
+            DualFloat zr_v, zr_vd;
+            zeta_rows_v(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_v,zr_vd);
+            d_rv_t += zr_v.d;
+            d_rvd_t += zr_vd.d;
+            }
             }
 #endif
 
@@ -1081,6 +1109,7 @@ void compute_vjp(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
+    const float* __restrict__ zm,
     const float* __restrict__ mask,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
@@ -1132,10 +1161,14 @@ void compute_vjp(
 
     __shared__ DualFloat eta_local[bny][bnx];
     __shared__ float deta_dH_local[bny][bnx];
+    // zeta-metric stresses in the lambda direction, and dN/d(strain) . strain(lambda)
+    __shared__ DualFloat zs_local[8][bny][bnx];
+    __shared__ float zgl_local[bny][bnx];
+    __shared__ float zhl_local[bny][bnx];
 
     populate_viscosity_vjp(eta_local, deta_dH_local, bi, bj, i, j,
         u, v, ud, vd, H, lambda_u, lambda_v, lambda_ud, lambda_vd,
-        B, n, eps_reg, H_reg, dx, ny, nx);
+        B, zm, zs_local, zgl_local, zhl_local, n, eps_reg, H_reg, dx, ny, nx);
 
     __syncthreads();
     bool is_active = (threadIdx.x >= halo && threadIdx.x < blockDim.x - halo) &&
@@ -1157,6 +1190,15 @@ void compute_vjp(
 
 	    // Mass matrix contribution
 	    atomicAdd(&s_adj_H[bi][bj], lambda_H_c/dt);
+
+#if GLIDE_MOLHO
+	    // Zeta-metric stresses 2 eta H dN/d(strain): lambda^T R contains
+	    // -2 eta_c H_c (dN/d(strain) . strain(lambda)) per cell, whose explicit
+	    // H (the factor H and the 1/H_eff of the coefficients) and eta columns
+	    // are local to the cell (stored moments frozen)
+	    atomicAdd(&s_adj_H[bi][bj],   -2.0f * eta_local[bi][bj].v * (zgl_local[bi][bj] + zhl_local[bi][bj]));
+	    atomicAdd(&s_adj_eta[bi][bj], -2.0f * H_c * zgl_local[bi][bj]);
+#endif
 
 	    float phi_c = get_cell(phi,i,j,ny,nx);
 
@@ -1453,6 +1495,13 @@ void compute_vjp(
 	    atomicAdd(&s_adj_H[bi][bj],   lambda_ud_l * j_sigmad_xz_l.d_H_r);
 	    atomicAdd(&s_adj_eta[bi][bj-1], lambda_ud_l * j_sigmad_xz_l.d_eta_l);
 	    atomicAdd(&s_adj_eta[bi][bj],   lambda_ud_l * j_sigmad_xz_l.d_eta_r);
+	    }
+	    {
+	    // zeta-metric rows, velocity block (symmetric: jvp in the lambda direction)
+	    DualFloat zr_u, zr_ud;
+	    zeta_rows_u(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_u,zr_ud);
+	    atomicAdd(&s_adj_u[bi][bj], zr_u.d);
+	    atomicAdd(&s_adj_ud[bi][bj], zr_ud.d);
 	    }
 #endif
             
@@ -1769,6 +1818,12 @@ void compute_vjp(
 	    atomicAdd(&s_adj_H[bi][bj],   lambda_vd_t * j_sigmad_yz_t.d_H_b);
 	    atomicAdd(&s_adj_eta[bi-1][bj], lambda_vd_t * j_sigmad_yz_t.d_eta_t);
 	    atomicAdd(&s_adj_eta[bi][bj],   lambda_vd_t * j_sigmad_yz_t.d_eta_b);
+	    }
+	    {
+	    DualFloat zr_v, zr_vd;
+	    zeta_rows_v(zs_local,bi,bj,i,j,ny,nx,dx_inv,zr_v,zr_vd);
+	    atomicAdd(&s_adj_v[bi][bj], zr_v.d);
+	    atomicAdd(&s_adj_vd[bi][bj], zr_vd.d);
 	    }
 #endif
              
