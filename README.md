@@ -138,9 +138,9 @@ block of the Jacobian annihilates $\delta\bar{\mathbf u} = \delta\mathbf u_d$.
   exactly: $\bar u = 2\tau_d^{\,n}H/((n+2)B^n)$ with
   $\mathbf u_d = \bar{\mathbf u}$.
 
-The equations above are written for flat $\zeta$ surfaces. On sloping geometry
-the strain rates are taken at fixed $z$ (see *Zeta-coordinate metric* below) and
-the basal traction is evaluated on the sloping bed (see *Basal drag*).
+Metric terms from the sloping $\zeta$ coordinate are neglected by design in the
+membrane and shear stresses. The basal traction is the exception: it is
+evaluated on the sloping bed (see *Basal drag*).
 
 ### Rheology
 
@@ -161,56 +161,6 @@ $\kappa_1 = \int_0^1\varphi^2\,d\zeta = 1/(2n+3)$. $\kappa_2 = c\,S_1/4$
 combines the shape-function geometry $S_1 = (n+2)^2/(2n+1)$ with a constant
 $c = (2n+1)/(n+2)^{2n/(n+1)}$, chosen so that the plug-flow and no-slip limits
 are both exact. Parameters: `rheology.B`, `n`, `eps_reg`.
-
-#### Zeta-coordinate metric
-
-The profile lives on terrain-following surfaces $z_\zeta = s - \zeta H$, but
-strain rates are derivatives at fixed $z$:
-
-$$
-\partial_x\big|_z = \partial_x\big|_\zeta + \zeta_x\,\partial_\zeta,
-\qquad \zeta_x = \frac{\partial_x z_\zeta}{H},
-\qquad \mathbf g(\zeta) \equiv \nabla z_\zeta = (1-\zeta)\nabla s + \zeta\nabla b .
-$$
-
-With `rheology.zeta_metric = 1` (default) the second term is kept for all three
-velocity components, $w_\zeta = H\,\nabla_z\!\cdot\mathbf u$ following from
-incompressibility:
-
-$$
-\mathbf L(\zeta) = \nabla\bar{\mathbf u} + \varphi\,\nabla\mathbf u_d
-  + \frac{\varphi'}{H}\,\mathbf u_d\otimes\mathbf g,
-\qquad
-\mathbf r(\zeta) = \mathbf u_z + \mathbf g\,\operatorname{tr}\mathbf L,
-\qquad
-\bar E^2 = \big\langle M(\mathbf L)\big\rangle + \tfrac14\big\langle|\mathbf r|^2\big\rangle .
-$$
-
-The only strain dropped relative to Stokes is the along-layer gradient
-$\partial_x w|_\zeta$ (the bridging term, which needs second derivatives of the
-velocity). Vertical shear over a sloping bed is then neither missed as
-stretching nor double counted: on a uniformly tilted slab the invariant is the
-flat one times $(1+|\nabla b|^2)^2$ for dip-parallel shear and
-$(1+|\nabla b|^2)$ for strike-parallel shear, and the frozen-bed solution is the
-exact rotated one, $\bar u = \bar u_\text{flat}\,(1+|\nabla b|^2)^{-(n+1)}$
-(the flat-$\zeta$ model overestimates that flux by 41% at slope 0.3).
-
-- Per cell the extra invariant is a quadratic form in the membrane strain
-  rates of $\bar{\mathbf u}$ and $\mathbf u_d$ and the cell-mean $\mathbf u_d$,
-  with 14 coefficients (`state.zm`) that are $\zeta$-moments of $\mathbf g$ and
-  $\varphi'/H$. The stresses are its derivatives, so the velocity block stays
-  the Hessian of one functional; the stencil is unchanged.
-- The coefficients follow the flotation-flag lifecycle: computed from $H$, the
-  bed and the grounded flag on the finest level, restricted on coarser ones
-  (block means keep $\bar E^2 \ge 0$), and held fixed in the Jacobian and the
-  adjoint. Gradients therefore miss the dependence of the coefficients on
-  $H$ and the bed.
-- Next to rock that stands above a cell's ice surface the neighbour column is
-  shifted by the driving stress's clip (see *Driving stress*), which bounds the
-  base slope by about $H/\Delta x$ instead of the relief of the wall.
-- The shear calibration $c$ of $\kappa_2$ multiplies $\varphi'$ wherever it
-  appears, so the tilted-slab limits stay exact. MOLHO only; `stress_scheme='ssa'`
-  is unaffected. `rheology.zeta_metric = 0` gives the flat-$\zeta$ invariant above.
 
 `rheology.H_reg` regularizes the shear term on thin ice:
 $1/H^2 \to 1/(H^2 + H_\text{reg}^2)$, applied consistently in the viscosity
@@ -445,11 +395,7 @@ the stress scheme.
 cover SSA reduction, JVP against finite differences, adjoint consistency,
 gradients in `beta` and `bed`, and the bed-slope metric of the drag
 (`metric_test.py`: plane-bed traction, a float64 reference of the discrete
-drag and its Jacobian, symmetry, the `beta` gradient, and restriction), and
-the zeta-coordinate metric (`zeta_metric_test.py`: closed-form and float64
-coefficients, the rotated tilted-slab solutions, the residual as the gradient
-of a float64 reference functional, its Jacobian and adjoint, and restriction).
-The enthalpy tests cover the cold column,
+drag and its Jacobian, symmetry, the `beta` gradient, and restriction). The enthalpy tests cover the cold column,
 advection, Stefan, horizontal advection, and conservation cases. `notes/`
 holds the enthalpy derivation, its discretization, and the documentation of
 the enthalpy tests.

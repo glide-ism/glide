@@ -18,10 +18,6 @@ class State:
     dxi_dH: Field | None = None      # d xi / dH (drag Jacobian); restricted, not recomputed, on coarse adjoint levels
     # Bed metric of the sliding law (BED METRIC, cuda/common.cu): area factor J and
     # h = grad(bed) grad(bed)^T. Written by compute_bed_metric, restricted on coarse levels.
-    # Zeta-metric coefficients (ZETA METRIC, cuda/common.cu): 14 moments per cell,
-    # channel-first (14, ny, nx). Written by compute_zeta_metric with the flags,
-    # restricted on coarse levels. Zeros = flat zeta coordinate (terms absent).
-    zm: cp.ndarray | None = None
     met_J: Field | None = None
     met_xx: Field | None = None
     met_xy: Field | None = None
@@ -107,24 +103,8 @@ class Rheology:
                                  unregularized model.")})
         )
 
-    zeta_metric: Constant = field(
-        default_factory=lambda: Constant(
-            value=cp.float32(1.0),
-            name='zeta_metric',
-            units='',
-            attrs={'long_name': ("zeta-coordinate metric terms in the strain rates (1 on, 0 off): \
-                                  horizontal derivatives are taken at fixed z, \
-                                  d/dx|_z = d/dx|_zeta + zeta_x d/dzeta, for u, v and \
-                                  (through incompressibility) w, so vertical shear over a \
-                                  sloping bed is neither missed as stretching nor double \
-                                  counted; exact on a uniformly tilted slab. Only the \
-                                  along-layer gradient of w (bridging) is dropped. 0 = \
-                                  flat-zeta strain rates. MOLHO only; parameters inverted \
-                                  with one setting are not consistent with the other.")})
-        )
-
     def __repr__(self):
-        return f'{self.B.compact_string}\n{self.n}\n{self.eps_reg}\n{self.H_reg}\n{self.zeta_metric}'
+        return f'{self.B.compact_string}\n{self.n}\n{self.eps_reg}\n{self.H_reg}'
     
 @dataclass
 class Sliding:
@@ -528,8 +508,7 @@ class Grid:
                 units='',
                 attrs={'long_name':long_name + '; RESTRICTED (not recomputed) on coarse levels, for the basal drag'})
 
-        return State(u=u,v=v,ud=ud,vd=vd,H=H,H_prev=H_prev,phi=phi,xi=xi,dxi_dH=dxi_dH,psi=psi,dpsi_dH=dpsi_dH,dpsi_dbed=dpsi_dbed,mask=mask,
-                     zm=cp.zeros((14,self.ny,self.nx),dtype=cp.float32),**met)
+        return State(u=u,v=v,ud=ud,vd=vd,H=H,H_prev=H_prev,phi=phi,xi=xi,dxi_dH=dxi_dH,psi=psi,dpsi_dH=dpsi_dH,dpsi_dbed=dpsi_dbed,mask=mask,**met)
 
     def _allocate_adjoint_state(self):
         lambda_u = Field(

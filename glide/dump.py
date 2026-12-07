@@ -33,7 +33,7 @@ _CELL_FIELDS = {
 _FACET_FIELDS = ('u', 'v', 'ud', 'vd')
 _CONSTANTS = {
     'geometry': ('thklim', 'sigmoid_c'),
-    'rheology': ('n', 'eps_reg', 'H_reg', 'zeta_metric'),
+    'rheology': ('n', 'eps_reg', 'H_reg'),
     'sliding': ('m', 'u_reg', 'water_drag', 'p', 'u0', 'b', 'water_fraction', 'N_scale_H', 'N_floor_H', 'metric'),
     'calving': ('timescale', 'H_c'),
 }
@@ -104,8 +104,11 @@ def load_solve_state(path, n_levels=None, use_fast_math=True):
     meta['constants'].setdefault('sliding.b', meta['constants']['sliding.m'])
     # dumps written before the bed-slope metric existed used the horizontal-only drag
     meta['constants'].setdefault('sliding.metric', 0.0)
-    # dumps written before the zeta metric existed: flat-zeta strain rates
-    meta['constants'].setdefault('rheology.zeta_metric', 0.0)
+    # dumps written 2026-11-25..12-07 carry the switch of the zeta-coordinate metric
+    # (since removed); one saved with it on is replayed without those strain-rate terms
+    if float(meta['constants'].pop('rheology.zeta_metric', 0.0)) != 0.0:
+        print(f'load_solve_state: {path} was written with rheology.zeta_metric on; '
+              'that term no longer exists, so the replay will differ')
     for key, val in meta['constants'].items():
         group, name = key.split('.')
         getattr(getattr(mg.levels[0], group), name).set(val)

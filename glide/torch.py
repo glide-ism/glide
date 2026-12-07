@@ -165,10 +165,6 @@ class GlideStep(torch.autograd.Function):
         model.mg.levels[level].forward_operators.compute_metric()
         for name in _METRIC:
             getattr(model.mg.state, name).restrict_down(level)
-        # zeta-metric coefficients: functions of the restored H, bed and phi
-        # (no solver history), regenerated like the bed metric
-        model.mg.levels[level].forward_operators.compute_zeta_metric()
-        model.mg.restrict_zeta_down(level)
 
         # autograd passes None for outputs the objective never touched;
         # model.backward treats None as a zero adjoint forcing

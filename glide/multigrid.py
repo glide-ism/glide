@@ -100,19 +100,7 @@ class Multigrid:
         # the coarse cell's true bed area; the slope of the averaged bed is not)
         for name in ('met_J', 'met_xx', 'met_xy', 'met_yy'):
             self.restrict_cell(getattr(fine_grid.state,name).data,getattr(coarse_grid.state,name).data)
-        self.restrict_zeta(fine_grid,coarse_grid)
         self.restrict_cell(fine_grid.state.mask.data,coarse_grid.state.mask.data,method='max')
-
-    def restrict_zeta(self,fine_grid,coarse_grid):
-        """Zeta-metric coefficients: block means, channel by channel. The extra
-        invariant is linear in them and the admissible set is convex, so the
-        coarse cell's invariant stays non-negative (ZETA METRIC, cuda/common.cu)."""
-        for k in range(fine_grid.state.zm.shape[0]):
-            self.restrict_cell(fine_grid.state.zm[k],coarse_grid.state.zm[k])
-
-    def restrict_zeta_down(self,start_level):
-        for l in range(start_level,len(self.levels) - 1):
-            self.restrict_zeta(self.levels[l],self.levels[l + 1])
 
     def restrict_geometry(self,fine_grid,coarse_grid):
         self.restrict_cell(fine_grid.geometry.bed.data,coarse_grid.geometry.bed.data)
@@ -125,7 +113,6 @@ class Multigrid:
         coarse_grid.rheology.n.set(fine_grid.rheology.n.value)
         coarse_grid.rheology.eps_reg.set(fine_grid.rheology.eps_reg.value)
         coarse_grid.rheology.H_reg.set(fine_grid.rheology.H_reg.value)
-        coarse_grid.rheology.zeta_metric.set(fine_grid.rheology.zeta_metric.value)
     
     def restrict_sliding(self,fine_grid,coarse_grid):
         self.restrict_cell(fine_grid.sliding.beta.data,coarse_grid.sliding.beta.data)
@@ -527,12 +514,6 @@ class MGRheologyManager:
             getter=lambda g: g.rheology.H_reg,
             restrict=lambda f,c: c.set(f.value),
             name="H_reg",
-        )
-        self.zeta_metric = HierarchyFieldManager(
-            mg.levels,
-            getter=lambda g: g.rheology.zeta_metric,
-            restrict=lambda f,c: c.set(f.value),
-            name="zeta_metric",
         )
     def __repr__(self):
         return f'Top-level ({self.mg.n_levels} levels): \n'+self.mg.levels[0].rheology.__repr__()
@@ -1549,7 +1530,6 @@ class FASAdjointSolver:
         mg.restrict_cell(level.grid.state.dxi_dH.data,next_level.grid.state.dxi_dH.data)
         for name in ('met_J', 'met_xx', 'met_xy', 'met_yy'):
             mg.restrict_cell(getattr(level.grid.state,name).data,getattr(next_level.grid.state,name).data)
-        mg.restrict_zeta(level.grid,next_level.grid)
         mg.restrict_cell(level.grid.state.mask.data,next_level.grid.state.mask.data,method='max')
 
         # Restrict adjoint solution to child

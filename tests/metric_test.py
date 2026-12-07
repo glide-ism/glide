@@ -200,9 +200,6 @@ zero = cp.zeros((ny, nx), dtype=cp.float32)
 m, u0, b, p = 1.0 / 3.0, 50.0, 0.25, 1.0
 
 grid = Grid(ny, nx, dx)
-# the drag is isolated as a beta difference of the residual; without the zeta-metric
-# stresses (tests/zeta_metric_test.py) less of the viscous part has to cancel in fp32
-grid.rheology.zeta_metric.set(0.0)
 # a soft rheology leaves the residual drag-dominated, so the beta difference
 # keeps its digits
 set_state(grid, bed, thk, depth, beta, cp.full((ny, nx), 1e-4 * B0, dtype=cp.float32))

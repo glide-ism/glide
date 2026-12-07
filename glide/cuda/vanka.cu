@@ -119,7 +119,6 @@ __device__ void build_9x9_vanka(
     const float* __restrict__ vd,
     const float* __restrict__ H,
     const float (&eta_local)[height][width], 
-    const float (&zs_local)[8][height][width],
     const float* __restrict__ phi,
     const float* __restrict__ psi,
     const float* __restrict__ dpsi_dH,
@@ -129,7 +128,6 @@ __device__ void build_9x9_vanka(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
-    const float* __restrict__ zm,
     const float* __restrict__ bed,
     const float* __restrict__ B,
     const float* __restrict__ beta,
@@ -900,109 +898,6 @@ __device__ void build_9x9_vanka(
     r[7]  -= tau_dy_b.res;
     J[71] -= tau_dy_b.d_H_t;
     }
-
-#if GLIDE_MOLHO
-    // Zeta-metric rows (ZETA METRIC, common.cu). The stresses zs_local belong
-    // to the state the sweep started from (like eta_local); with eta frozen
-    // they are LINEAR in the velocities and in H_c, so
-    //     r = r(start) + Jz (x - x_start)
-    // is the residual of exactly the operator whose Jacobian Jz is assembled
-    // here, and the local Newton iteration stays consistent. Jz holds the
-    // centre cell in full and, of each of the four neighbours, the entries
-    // of the facet it shares with the patch (its mean-shear coupling to the
-    // other patch facets is left to the outer sweep, as for sigma_xy).
-    {
-    float Jz[72];
-    for (int k = 0; k < 72; k++) Jz[k] = 0.0f;
-
-    float rz[8];
-    zeta_rows_u(zs_local,bi,bj,  i,j,  ny,nx,dx_inv,rz[4],rz[0]);
-    zeta_rows_u(zs_local,bi,bj+1,i,j+1,ny,nx,dx_inv,rz[5],rz[1]);
-    zeta_rows_v(zs_local,bi,bj,  i,j,  ny,nx,dx_inv,rz[6],rz[2]);
-    zeta_rows_v(zs_local,bi+1,bj,i+1,j,ny,nx,dx_inv,rz[7],rz[3]);
-
-    // centre cell: strain direction of each patch velocity, in patch order
-    // (ud_l, ud_r, vd_t, vd_b, u_l, u_r, v_t, v_b)
-    // (the 1/H_eff of the coefficients is held at the sweep's starting thickness,
-    // like eta: its H_c derivative is not in the patch)
-    float H_0 = get_cell(H,i,j,ny,nx);
-    float zdh1;
-    {
-    ZetaMoments z = zeta_scale(get_zeta_moments(zm,i,j,ny,nx), zeta_h1(H_0, H_reg, zdh1));
-    float coef = 2.0f * eta_local[bi][bj] * H_c;
-    ZetaStrain e[8];
-    for (int k = 0; k < 8; k++) e[k] = {0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
-    e[0].dxx = -dx_inv; e[0].px = 0.5f;
-    e[1].dxx =  dx_inv; e[1].px = 0.5f;
-    e[2].dyy =  dx_inv; e[2].py = 0.5f;
-    e[3].dyy = -dx_inv; e[3].py = 0.5f;
-    e[4].axx = -dx_inv;
-    e[5].axx =  dx_inv;
-    e[6].ayy =  dx_inv;
-    e[7].ayy = -dx_inv;
-    for (int mcol = 0; mcol < 8; mcol++) {
-        ZetaStrain gcol = zeta_metric_grad(z, e[mcol]);
-        for (int krow = 0; krow < 8; krow++) Jz[krow*9 + mcol] -= coef * zeta_dot(e[krow], gcol);
-    }
-    // H_c column: this cell's stresses are proportional to H_c at frozen eta
-    if (H_0 > 0.0f) {
-        float inv_H = 1.0f / H_0;
-        Jz[4*9 + 8] += inv_H * ( zs_local[ZS_AXX][bi][bj] * dx_inv);
-        Jz[5*9 + 8] += inv_H * (-zs_local[ZS_AXX][bi][bj] * dx_inv);
-        Jz[6*9 + 8] += inv_H * (-zs_local[ZS_AYY][bi][bj] * dx_inv);
-        Jz[7*9 + 8] += inv_H * ( zs_local[ZS_AYY][bi][bj] * dx_inv);
-        Jz[0*9 + 8] += inv_H * ( zs_local[ZS_DXX][bi][bj] * dx_inv - 0.5f * zs_local[ZS_PX][bi][bj]);
-        Jz[1*9 + 8] += inv_H * (-zs_local[ZS_DXX][bi][bj] * dx_inv - 0.5f * zs_local[ZS_PX][bi][bj]);
-        Jz[2*9 + 8] += inv_H * (-zs_local[ZS_DYY][bi][bj] * dx_inv - 0.5f * zs_local[ZS_PY][bi][bj]);
-        Jz[3*9 + 8] += inv_H * ( zs_local[ZS_DYY][bi][bj] * dx_inv - 0.5f * zs_local[ZS_PY][bi][bj]);
-    }
-    }
-
-    // neighbours: (cell offset, shared mean-velocity dof, its deformational dof, sign of d(strain)/d(dof))
-    const int nb_di[4] = {0, 0, -1, 1};
-    const int nb_dj[4] = {-1, 1, 0, 0};
-    const int nb_a[4]  = {4, 5, 6, 7};
-    const int nb_d[4]  = {0, 1, 2, 3};
-    const float nb_s[4] = {1.0f, -1.0f, -1.0f, 1.0f};
-    for (int q = 0; q < 4; q++) {
-        int in = i + nb_di[q], jn = j + nb_dj[q];
-        if (in < 0 || in >= ny || jn < 0 || jn >= nx) continue;
-        float H_n = get_cell(H,in,jn,ny,nx);
-        ZetaMoments z = zeta_scale(get_zeta_moments(zm,in,jn,ny,nx), zeta_h1(H_n, H_reg, zdh1));
-        float coef = 2.0f * eta_local[bi + nb_di[q]][bj + nb_dj[q]] * H_n;
-        ZetaStrain ea = {0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
-        ZetaStrain ed = {0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f};
-        if (q < 2) { ea.axx = nb_s[q] * dx_inv; ed.dxx = nb_s[q] * dx_inv; ed.px = 0.5f; }
-        else       { ea.ayy = nb_s[q] * dx_inv; ed.dyy = nb_s[q] * dx_inv; ed.py = 0.5f; }
-        ZetaStrain ga = zeta_metric_grad(z, ea);
-        ZetaStrain gd = zeta_metric_grad(z, ed);
-        Jz[nb_a[q]*9 + nb_a[q]] -= coef * zeta_dot(ea, ga);
-        Jz[nb_a[q]*9 + nb_d[q]] -= coef * zeta_dot(ea, gd);
-        Jz[nb_d[q]*9 + nb_a[q]] -= coef * zeta_dot(ed, ga);
-        Jz[nb_d[q]*9 + nb_d[q]] -= coef * zeta_dot(ed, gd);
-    }
-
-    // change of the patch unknowns since the sweep started
-    float dxp[9];
-    dxp[0] = ud_l - get_vfacet(ud,i,j,ny,nx);
-    dxp[1] = ud_r - get_vfacet(ud,i,j+1,ny,nx);
-    dxp[2] = vd_t - get_hfacet(vd,i,j,ny,nx);
-    dxp[3] = vd_b - get_hfacet(vd,i+1,j,ny,nx);
-    dxp[4] = u_l - get_vfacet(u,i,j,ny,nx);
-    dxp[5] = u_r - get_vfacet(u,i,j+1,ny,nx);
-    dxp[6] = v_t - get_hfacet(v,i,j,ny,nx);
-    dxp[7] = v_b - get_hfacet(v,i+1,j,ny,nx);
-    dxp[8] = H_c - H_0;
-    for (int krow = 0; krow < 8; krow++) {
-        float acc = rz[krow];
-        for (int mcol = 0; mcol < 9; mcol++) {
-            acc += Jz[krow*9 + mcol] * dxp[mcol];
-            J[krow*9 + mcol] += Jz[krow*9 + mcol];
-        }
-        r[krow] += acc;
-    }
-    }
-#endif
 }
 
 extern "C" __global__
@@ -1027,7 +922,6 @@ void vanka_smooth(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
-    const float* __restrict__ zm,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
     const float* __restrict__ f_ud,
@@ -1056,9 +950,8 @@ void vanka_smooth(
     int i = blockIdx.y * stride + (threadIdx.y - halo);
 
     __shared__ float eta_local[bny][bnx];
-    __shared__ float zs_local[8][bny][bnx];     // zeta-metric stresses (common.cu)
 
-    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, zm, zs_local, n, eps_reg, H_reg, dx, ny, nx);
+    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, n, eps_reg, H_reg, dx, ny, nx);
     __syncthreads();
 
     if (i < 0 || i >= ny || j<0 || j >= nx) return;
@@ -1116,7 +1009,7 @@ void vanka_smooth(
 	    build_9x9_vanka(J, r,
 		    u_l, u_r, v_t, v_b,
 		    ud_l, ud_r, vd_t, vd_b, H_c,
-		    u, v, ud, vd, H, eta_local, zs_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy, zm,
+		    u, v, ud, vd, H, eta_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy,
                     bed, B, beta, gamma,
 		    n, eps_reg, H_reg, sigmoid_c,
                     m, u_reg, water_drag, p, u0, u0_exp,
@@ -1379,7 +1272,6 @@ void vanka_smooth_adjoint(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
-    const float* __restrict__ zm,
     const float* __restrict__ mask,
     const float* __restrict__ r_adj_u,
     const float* __restrict__ r_adj_v,
@@ -1408,9 +1300,8 @@ void vanka_smooth_adjoint(
     int i = blockIdx.y * stride + (threadIdx.y - halo);
 
     __shared__ float eta_local[bny][bnx];
-    __shared__ float zs_local[8][bny][bnx];     // zeta-metric stresses (common.cu)
 
-    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, zm, zs_local, n, eps_reg, H_reg, dx, ny, nx);
+    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, n, eps_reg, H_reg, dx, ny, nx);
 
     __syncthreads();
 
@@ -1441,7 +1332,7 @@ void vanka_smooth_adjoint(
 	build_9x9_vanka(J, rhs,
 		u_l, u_r, v_t, v_b,
 		ud_l, ud_r, vd_t, vd_b, H_c,
-		u, v, ud, vd, H, eta_local, zs_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy, zm,
+		u, v, ud, vd, H, eta_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy,
 		bed, B, beta, gamma,
 		n, eps_reg, H_reg, sigmoid_c,
 		m, u_reg, water_drag, p, u0, u0_exp,
@@ -1618,7 +1509,6 @@ void vanka_dump(
     const float* __restrict__ met_xx,
     const float* __restrict__ met_xy,
     const float* __restrict__ met_yy,
-    const float* __restrict__ zm,
     const float* __restrict__ f_u,
     const float* __restrict__ f_v,
     const float* __restrict__ f_ud,
@@ -1644,9 +1534,8 @@ void vanka_dump(
     int i = blockIdx.y * stride + (threadIdx.y - halo);
 
     __shared__ float eta_local[bny][bnx];
-    __shared__ float zs_local[8][bny][bnx];     // zeta-metric stresses (common.cu)
 
-    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, zm, zs_local, n, eps_reg, H_reg, dx, ny, nx);
+    populate_viscosity(eta_local, bi, bj, i, j, u, v, ud, vd, H, B, n, eps_reg, H_reg, dx, ny, nx);
     __syncthreads();
 
     if (i < 0 || i >= ny || j<0 || j >= nx) return;
@@ -1675,7 +1564,7 @@ void vanka_dump(
         build_9x9_vanka(J, r,
 	    u_l, u_r, v_t, v_b,
 	    ud_l, ud_r, vd_t, vd_b, H_c,
-	    u, v, ud, vd, H, eta_local, zs_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy, zm,
+	    u, v, ud, vd, H, eta_local, phi, psi, dpsi_dH, xi, dxi_dH, met_J, met_xx, met_xy, met_yy,
 	    bed, B, beta, gamma,
 	    n, eps_reg, H_reg, sigmoid_c,
 	    m, u_reg, water_drag, p, u0, u0_exp,

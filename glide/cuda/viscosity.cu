@@ -303,8 +303,6 @@ __device__ void populate_viscosity(
     const float* __restrict__ vd,
     const float* __restrict__ H,
     const float* __restrict__ B,
-    const float* __restrict__ zm,
-    float (&zs_local)[8][TH][TW],
     float n, float eps_reg, float H_reg, float dx,
     int ny, int nx){
 
@@ -385,29 +383,13 @@ __device__ void populate_viscosity(
     float H_c = get_cell(H,i,j,ny,nx);
     float shear2_c = 0.5f*(ud_l*ud_l + ud_r*ud_r + vd_t*vd_t + vd_b*vd_b)/(H_c*H_c + H_reg*H_reg + 1e-10f);
 
-    // Zeta metric (common.cu): extra invariant N = grad . strain / 2, and
-    // the stresses 2 eta H dN/d(strain) for the residual rows. The floor at
-    // zero only guards roundoff: the sum is non-negative by construction.
-    float zdh1;
-    ZetaMoments zmc = zeta_scale(get_zeta_moments(zm,i,j,ny,nx), zeta_h1(H_c, H_reg, zdh1));
-    ZetaStrain ze = {dudx, dvdy, 0.25f*(eps_xy_tl + eps_xy_tr + eps_xy_bl + eps_xy_br),
-                     duddx, dvddy, 0.25f*(epsd_xy_tl + epsd_xy_tr + epsd_xy_bl + epsd_xy_br),
-                     0.5f*(ud_l + ud_r), 0.5f*(vd_t + vd_b)};
-    ZetaStrain zg = zeta_metric_grad(zmc, ze);
-
-    float eps_II_bar = fmaxf(eps_II_c + K_1 * epsd_II_c + K_2 * shear2_c + 0.5f*zeta_dot(zg,ze), 0.0f) + eps_reg;
-    float eta = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
-    eta_local[bi][bj] = eta;
-
-    float zga[8];
-    zeta_to_array(zg, zga);
-    float zw = (i >= 0 && i < ny && j >= 0 && j < nx) ? 2.0f * eta * H_c : 0.0f;
-    for (int k = 0; k < 8; k++) zs_local[k][bi][bj] = zw * zga[k];
+    float eps_II_bar = eps_II_c + K_1 * epsd_II_c + K_2 * shear2_c + eps_reg;
 #else
     // SSA build: ud = vd = 0 identically, deformational terms vanish
     float eps_II_bar = eps_II_c + eps_reg;
-    eta_local[bi][bj] = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
 #endif
+
+    eta_local[bi][bj] = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
 
 
 }
@@ -431,8 +413,6 @@ __device__ void populate_viscosity(
     const float* __restrict__ d_vd,
     const float* __restrict__ d_H,
     const float* __restrict__ B,
-    const float* __restrict__ zm,
-    DualFloat (&zs_local)[8][TH][TW],
     float n, float eps_reg, float H_reg, float dx,
     int ny, int nx){
 
@@ -513,47 +493,14 @@ __device__ void populate_viscosity(
     DualFloat inv_den = {1.0f/den.v, -den.d/(den.v*den.v)};
     DualFloat shear2_c = 0.5f*(ud_l*ud_l + ud_r*ud_r + vd_t*vd_t + vd_b*vd_b)*inv_den;
 
-    // Zeta metric (common.cu): the coefficients are frozen, so N is quadratic
-    // and its gradient linear in the strains - the direction leg is the same
-    // linear map applied to the strain perturbation.
-    float zdh1;
-    float zh1 = zeta_h1(H_c.v, H_reg, zdh1);
-    ZetaMoments zraw = get_zeta_moments(zm,i,j,ny,nx);
-    ZetaMoments zmc = zeta_scale(zraw, zh1);
-    ZetaStrain ze = {dudx.v, dvdy.v, 0.25f*(eps_xy_tl.v + eps_xy_tr.v + eps_xy_bl.v + eps_xy_br.v),
-                     duddx.v, dvddy.v, 0.25f*(epsd_xy_tl.v + epsd_xy_tr.v + epsd_xy_bl.v + epsd_xy_br.v),
-                     0.5f*(ud_l.v + ud_r.v), 0.5f*(vd_t.v + vd_b.v)};
-    ZetaStrain zd = {dudx.d, dvdy.d, 0.25f*(eps_xy_tl.d + eps_xy_tr.d + eps_xy_bl.d + eps_xy_br.d),
-                     duddx.d, dvddy.d, 0.25f*(epsd_xy_tl.d + epsd_xy_tr.d + epsd_xy_bl.d + epsd_xy_br.d),
-                     0.5f*(ud_l.d + ud_r.d), 0.5f*(vd_t.d + vd_b.d)};
-    ZetaStrain zg = zeta_metric_grad(zmc, ze);
-    ZetaStrain zgd = zeta_metric_grad(zmc, zd);
-    // H leg: the coefficients carry 1/H_eff (Q, Y) and 1/H_eff^2 (P)
-    float zh1_d = zdh1 * H_c.d;
-    ZetaStrain zgh = zeta_metric_grad(zeta_dscale(zraw, zh1), ze);
-    DualFloat zN = {0.5f*zeta_dot(zg,ze), zeta_dot(zg,zd) + 0.5f * zh1_d * zeta_dot(zgh,ze)};
-
-    DualFloat eps_II_pos = eps_II_c + K_1*epsd_II_c + K_2*shear2_c + zN;
-    if (eps_II_pos.v < 0.0f) eps_II_pos = {0.0f, 0.0f};     // roundoff guard, as in the primal
-    DualFloat eps_II_bar = eps_II_pos + eps_reg;
-    DualFloat eta = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
-    eta_local[bi][bj] = eta;
-
-    float zga[8], zgda[8];
-    float zgha[8];
-    zeta_to_array(zg, zga);
-    zeta_to_array(zgd, zgda);
-    zeta_to_array(zgh, zgha);
-    for (int k = 0; k < 8; k++) zgda[k] += zh1_d * zgha[k];
-    DualFloat zw = 2.0f * (eta * H_c);
-    if (!(i >= 0 && i < ny && j >= 0 && j < nx)) zw = {0.0f, 0.0f};
-    for (int k = 0; k < 8; k++) zs_local[k][bi][bj] = {zw.v * zga[k], zw.d * zga[k] + zw.v * zgda[k]};
+    DualFloat eps_II_bar = eps_II_c + K_1*epsd_II_c + K_2*shear2_c + eps_reg;
 #else
     // SSA build: ud = vd = 0 identically (and their perturbation legs feed
     // identity rows only), deformational terms vanish
     DualFloat eps_II_bar = eps_II_c + eps_reg;
-    eta_local[bi][bj] = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
 #endif
+
+    eta_local[bi][bj] = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
 }
 
 // Two-field (MOLHO) viscosity for the VJP: eta.d is the directional
@@ -578,10 +525,6 @@ __device__ void populate_viscosity_vjp(
     const float* __restrict__ lam_ud,
     const float* __restrict__ lam_vd,
     const float* __restrict__ B,
-    const float* __restrict__ zm,
-    DualFloat (&zs_local)[8][TH][TW],
-    float (&zgl_local)[TH][TW],
-    float (&zhl_local)[TH][TW],
     float n, float eps_reg, float H_reg, float dx,
     int ny, int nx){
 
@@ -661,48 +604,15 @@ __device__ void populate_viscosity_vjp(
     float den = H_c*H_c + H_reg*H_reg + 1e-10f;
     DualFloat shear2_c = 0.5f*(ud_l*ud_l + ud_r*ud_r + vd_t*vd_t + vd_b*vd_b)/den;
 
-    // Zeta metric (common.cu), lambda direction with H frozen. zs.d is the
-    // velocity-block leg of the stresses; zgl = dN/d(strain) . strain(lambda)
-    // carries the explicit H and eta columns (compute_vjp).
-    float zdh1;
-    float zh1 = zeta_h1(H_c, H_reg, zdh1);
-    ZetaMoments zraw = get_zeta_moments(zm,i,j,ny,nx);
-    ZetaMoments zmc = zeta_scale(zraw, zh1);
-    ZetaStrain ze = {dudx.v, dvdy.v, 0.25f*(eps_xy_tl.v + eps_xy_tr.v + eps_xy_bl.v + eps_xy_br.v),
-                     duddx.v, dvddy.v, 0.25f*(epsd_xy_tl.v + epsd_xy_tr.v + epsd_xy_bl.v + epsd_xy_br.v),
-                     0.5f*(ud_l.v + ud_r.v), 0.5f*(vd_t.v + vd_b.v)};
-    ZetaStrain zd = {dudx.d, dvdy.d, 0.25f*(eps_xy_tl.d + eps_xy_tr.d + eps_xy_bl.d + eps_xy_br.d),
-                     duddx.d, dvddy.d, 0.25f*(epsd_xy_tl.d + epsd_xy_tr.d + epsd_xy_bl.d + epsd_xy_br.d),
-                     0.5f*(ud_l.d + ud_r.d), 0.5f*(vd_t.d + vd_b.d)};
-    ZetaStrain zg = zeta_metric_grad(zmc, ze);
-    ZetaStrain zgd = zeta_metric_grad(zmc, zd);
-    DualFloat zN = {0.5f*zeta_dot(zg,ze), zeta_dot(zg,zd)};
-
-    DualFloat eps_II_pos = eps_II_c + K_1*epsd_II_c + K_2*shear2_c + zN;
-    if (eps_II_pos.v < 0.0f) eps_II_pos = {0.0f, 0.0f};     // roundoff guard, as in the primal
-    DualFloat eps_II_bar = eps_II_pos + eps_reg;
+    DualFloat eps_II_bar = eps_II_c + K_1*epsd_II_c + K_2*shear2_c + eps_reg;
 
     DualFloat eta = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
     eta_local[bi][bj] = eta;
 
-    float zga[8], zgda[8];
-    zeta_to_array(zg, zga);
-    zeta_to_array(zgd, zgda);
-    bool z_in = (i >= 0 && i < ny && j >= 0 && j < nx);
-    DualFloat zw = z_in ? 2.0f * H_c * eta : DualFloat{0.0f, 0.0f};
-    for (int k = 0; k < 8; k++) zs_local[k][bi][bj] = {zw.v * zga[k], zw.d * zga[k] + zw.v * zgda[k]};
-    zgl_local[bi][bj] = z_in ? zN.d : 0.0f;
-    // explicit H dependence through 1/H_eff of the coefficients: d(dN/d strain)/dH . strain(lambda)
-    // (times H, as it multiplies 2 eta H), and dN/dH for the eta(H) chain below
-    ZetaStrain zgh = zeta_metric_grad(zeta_dscale(zraw, zh1), ze);
-    zhl_local[bi][bj] = z_in ? H_c * zdh1 * zeta_dot(zgh, zd) : 0.0f;
-    float zdN_dH = 0.5f * zdh1 * zeta_dot(zgh, ze);
-
     // d(eta_c)/d(H_c) = glen_exp * eta / E2 * dE2/dH,
     // dE2/dH = -K_2 * shear2 * 2H/(H^2 + H_reg^2)
-    deta_dH_local[bi][bj] = (eps_II_pos.v > 0.0f || zN.v == 0.0f)
-        ? glen_exp * eta.v / eps_II_bar.v * (-K_2 * shear2_c.v * 2.0f * H_c / den + zdN_dH)
-        : 0.0f;
+    deta_dH_local[bi][bj] = glen_exp * eta.v / eps_II_bar.v *
+        (-K_2 * shear2_c.v * 2.0f * H_c / den);
 #else
     // SSA build: deformational terms vanish (ud = vd = 0, and their
     // multipliers are projected off by the wrapper), and eta has no H
@@ -711,41 +621,6 @@ __device__ void populate_viscosity_vjp(
     eta_local[bi][bj] = 0.5f*get_cell(B,i,j,ny,nx)*__powf(eps_II_bar,glen_exp);
     deta_dH_local[bi][bj] = 0.0f;
 #endif
-}
-
-
-// Residual-row contributions of the zeta-metric stresses zs = 2 eta H dN/d(strain)
-// (ZETA METRIC, common.cu). R = -sum_cells zs . d(strain)/d(dof): the normal
-// parts difference across the facet like sigma_xx / sigma_yy, the mean-shear
-// parts go through the two vertices of the facet (a quarter of each of the
-// four cells around an interior vertex; none on boundary vertices, as for
-// sigma_xy), and p = cell mean of ud gives half of each adjacent cell.
-// T is float (residual, patch) or DualFloat (jvp; vjp in the lambda direction).
-template <typename T, int TH, int TW>
-__device__ __forceinline__ T zeta_vertex(const T (&zs)[8][TH][TW], int k, int bi, int bj, int vi, int vj, int ny, int nx) {
-    // vertex (vi,vj) is the top-left corner of block cell (bi,bj)
-    float m = (vi > 0 && vi < ny && vj > 0 && vj < nx) ? 0.125f : 0.0f;
-    return m * (zs[k][bi-1][bj-1] + zs[k][bi-1][bj] + zs[k][bi][bj-1] + zs[k][bi][bj]);
-}
-
-template <typename T, int TH, int TW>
-__device__ __forceinline__ void zeta_rows_u(const T (&zs)[8][TH][TW], int bi, int bj, int i, int j,
-                                            int ny, int nx, float dx_inv, T& r_u, T& r_ud) {
-    r_u  = (zs[ZS_AXX][bi][bj] - zs[ZS_AXX][bi][bj-1]) * dx_inv
-         + (zeta_vertex(zs,ZS_ABAR,bi,bj,i,j,ny,nx) - zeta_vertex(zs,ZS_ABAR,bi+1,bj,i+1,j,ny,nx)) * dx_inv;
-    r_ud = (zs[ZS_DXX][bi][bj] - zs[ZS_DXX][bi][bj-1]) * dx_inv
-         + (zeta_vertex(zs,ZS_DBAR,bi,bj,i,j,ny,nx) - zeta_vertex(zs,ZS_DBAR,bi+1,bj,i+1,j,ny,nx)) * dx_inv
-         - 0.5f * (zs[ZS_PX][bi][bj] + zs[ZS_PX][bi][bj-1]);
-}
-
-template <typename T, int TH, int TW>
-__device__ __forceinline__ void zeta_rows_v(const T (&zs)[8][TH][TW], int bi, int bj, int i, int j,
-                                            int ny, int nx, float dx_inv, T& r_v, T& r_vd) {
-    r_v  = (zs[ZS_AYY][bi-1][bj] - zs[ZS_AYY][bi][bj]) * dx_inv
-         + (zeta_vertex(zs,ZS_ABAR,bi,bj+1,i,j+1,ny,nx) - zeta_vertex(zs,ZS_ABAR,bi,bj,i,j,ny,nx)) * dx_inv;
-    r_vd = (zs[ZS_DYY][bi-1][bj] - zs[ZS_DYY][bi][bj]) * dx_inv
-         + (zeta_vertex(zs,ZS_DBAR,bi,bj+1,i,j+1,ny,nx) - zeta_vertex(zs,ZS_DBAR,bi,bj,i,j,ny,nx)) * dx_inv
-         - 0.5f * (zs[ZS_PY][bi-1][bj] + zs[ZS_PY][bi][bj]);
 }
 
 
